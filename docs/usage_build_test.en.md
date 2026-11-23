@@ -92,6 +92,11 @@ verification.
   argument validation, result greater than len
 - `ext` passthrough: both the direct path and the device-forwarding path check
   that fops receive the original value, plus `ELIB_DRV_EXT_DEFAULT == 0`
+- `lock_disabled`: init creates a mutex only for locked nodes, I/O and
+  `node_lock/unlock` on a lock-free node never touch a mutex, deinit destroys
+  only the locks that were created, a mixed chain gives the lock-free device
+  zero lock calls while the locked controller takes exactly one, and
+  `port == NULL` behaves the same
 - controller forwarding: a device looks up its controller by name and calls the
   same unified I/O
 - logging: LF/CRLF/NONE, persistence across init/deinit, invalid line ending

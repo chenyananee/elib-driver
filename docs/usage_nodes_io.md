@@ -57,6 +57,9 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
   `-ELIB_DRV_ERR_IO`。
 - fops 缺失返回 `-ELIB_DRV_ERR_NOT_SUPPORTED`。
 - read/write 的 `buf == NULL && len != 0` 返回 `-INVALID_PARAM`。
+- 节点 `lock_disabled = 1` 时**完全不加锁**，因此不阻塞也不打日志，
+  可从中断调用；锁与并发规则见
+  [usage_porting](usage_porting.md#中断isr)。
 
 ## ext 目标选择符
 
@@ -135,7 +138,8 @@ if (elib_drv_node_lock(ctrl, 100u) != 0) {
 ```
 
 注意：`elib_drv_read/write/ioctl` 自身会加节点锁，不能在已持有同一节点锁时
-调用，否则可能自锁。
+调用，否则可能自锁。对 `lock_disabled = 1` 的节点，`node_lock()/unlock()`
+是空操作、直接返回 0，因此不会自锁也不会阻塞。
 
 ## 错误与返回值
 

@@ -59,7 +59,7 @@ typedef struct {
     uint32_t last_ext;
     void *last_arg;
     size_t last_len;
-    unsigned char last_write[32];
+    uint8_t last_write[32];
 } fake_ctx_t;
 
 static int g_init_seq;
@@ -225,16 +225,16 @@ static const elib_drv_fops_t g_empty_fops = {
 /* ---- basic tree: c0 -> d0, c1 -> d1 -------------------------------- */
 
 static const elib_drv_dt_node_t g_c0_children[] = {
-    { "d0", &g_full_fops, &g_d0, NULL, 0u, 0u, NULL, 0u }
+    { "d0", &g_full_fops, &g_d0, NULL, 0u, 0u, NULL, 0u, 0u }
 };
 static const elib_drv_dt_node_t g_c1_children[] = {
-    { "d1", &g_full_fops, &g_d1, NULL, 0u, 0u, NULL, 0u }
+    { "d1", &g_full_fops, &g_d1, NULL, 0u, 0u, NULL, 0u, 0u }
 };
 static const elib_drv_dt_node_t g_basic_roots[] = {
     { "c0", &g_full_fops, &g_c0, NULL, 0u, 0u,
-      g_c0_children, ELIB_DRV_ARRAY_SIZE(g_c0_children) },
+      g_c0_children, ELIB_DRV_ARRAY_SIZE(g_c0_children), 0u },
     { "c1", &g_full_fops, &g_c1, NULL, 0u, 0u,
-      g_c1_children, ELIB_DRV_ARRAY_SIZE(g_c1_children) }
+      g_c1_children, ELIB_DRV_ARRAY_SIZE(g_c1_children), 0u }
 };
 static const elib_drv_dt_t g_basic_tree = {
     g_basic_roots, ELIB_DRV_ARRAY_SIZE(g_basic_roots)
@@ -251,6 +251,7 @@ typedef struct {
 static fake_mutex_t g_mutex_obj;
 static int g_mutex_create_calls;
 static int g_mutex_create_fail;
+static int g_mutex_destroy_calls;
 static int g_mutex_lock_calls;
 static int g_mutex_unlock_calls;
 static int g_mutex_lock_fail;
@@ -265,6 +266,7 @@ static void *fake_mutex_create(const char *name)
 static void fake_mutex_destroy(void *mutex)
 {
     (void)mutex;
+    ++g_mutex_destroy_calls;
 }
 
 static int fake_mutex_lock(void *mutex, uint32_t timeout_ms)
@@ -291,6 +293,7 @@ static void reset_port(void)
 {
     g_mutex_create_calls = 0;
     g_mutex_create_fail = 0;
+    g_mutex_destroy_calls = 0;
     g_mutex_lock_calls = 0;
     g_mutex_unlock_calls = 0;
     g_mutex_lock_fail = 0;
@@ -348,10 +351,10 @@ static int foreach_stop_cb(elib_drv_node_t *node, void *arg)
 static void test_dt_node_count(void)
 {
     const elib_drv_dt_t empty = { NULL, 0u };
-    unsigned count = 99u;
+    uint32_t count = 99u;
     elib_drv_dt_node_t depth_nodes[9];
     elib_drv_dt_t deep_tree;
-    unsigned i;
+    uint32_t i;
 
     CHECK_EQ(elib_drv_dt_node_count(&empty, &count), 0);
     CHECK_EQ(count, 0);
@@ -365,7 +368,7 @@ static void test_dt_node_count(void)
 
     {
         const elib_drv_dt_node_t bad[] = {
-            { "bad", NULL, NULL, NULL, 0u, 0u, NULL, 1u }
+            { "bad", NULL, NULL, NULL, 0u, 0u, NULL, 1u, 0u }
         };
         const elib_drv_dt_t bad_tree = { bad, 1u };
 
@@ -409,7 +412,7 @@ static void test_init_basic(void)
         elib_drv_node_t *c0 = elib_drv_node_find("c0");
         elib_drv_node_t *d0 = elib_drv_node_find("d0");
         const elib_drv_dt_node_t *dt = elib_drv_of_find("d0");
-        unsigned children = 0u;
+        uint32_t children = 0u;
 
         CHECK(c0 != NULL && d0 != NULL && dt != NULL);
         CHECK_EQ(strcmp(elib_drv_node_name(c0), "c0"), 0);
@@ -470,17 +473,17 @@ static void test_controller_chain_and_cycle(void)
 {
     static fake_ctx_t ca, cb, cc;
     static const elib_drv_dt_node_t chain_nodes[] = {
-        { "a", &g_full_fops, &ca, NULL, 0u, 0u, NULL, 0u },
-        { "b", &g_full_fops, &cb, "a", 0u, 0u, NULL, 0u },
-        { "c", &g_full_fops, &cc, "b", 0u, 0u, NULL, 0u }
+        { "a", &g_full_fops, &ca, NULL, 0u, 0u, NULL, 0u, 0u },
+        { "b", &g_full_fops, &cb, "a", 0u, 0u, NULL, 0u, 0u },
+        { "c", &g_full_fops, &cc, "b", 0u, 0u, NULL, 0u, 0u }
     };
     static const elib_drv_dt_t chain_tree = {
         chain_nodes, ELIB_DRV_ARRAY_SIZE(chain_nodes)
     };
     static fake_ctx_t xa, xb;
     static const elib_drv_dt_node_t cycle_nodes[] = {
-        { "xa", &g_full_fops, &xa, "xb", 0u, 0u, NULL, 0u },
-        { "xb", &g_full_fops, &xb, "xa", 0u, 0u, NULL, 0u }
+        { "xa", &g_full_fops, &xa, "xb", 0u, 0u, NULL, 0u, 0u },
+        { "xb", &g_full_fops, &xb, "xa", 0u, 0u, NULL, 0u, 0u }
     };
     static const elib_drv_dt_t cycle_tree = {
         cycle_nodes, ELIB_DRV_ARRAY_SIZE(cycle_nodes)
@@ -605,8 +608,8 @@ static void test_tree_validation(void)
 static void test_io_without_open(void)
 {
     elib_drv_node_t *d0;
-    unsigned char buf[4];
-    unsigned char out[4] = { 1u, 2u, 3u, 4u };
+    uint8_t buf[4];
+    uint8_t out[4] = { 1u, 2u, 3u, 4u };
     int tag = 7;
 
     reset_all();
@@ -664,11 +667,11 @@ static void test_exclusive_and_failure(void)
     static fake_ctx_t ex_ctx;
     static const elib_drv_dt_node_t ex_node[] = {
         { "ex", &g_full_fops, &ex_ctx, NULL, ELIB_DRV_DEV_F_EXCLUSIVE,
-          0u, NULL, 0u }
+          0u, NULL, 0u, 0u }
     };
     static const elib_drv_dt_t ex_tree = { ex_node, 1u };
     elib_drv_node_t *ex;
-    unsigned char buf[1];
+    uint8_t buf[1];
 
     ctx_reset(&ex_ctx);
     CHECK_EQ(elib_drv_init_tree(NULL, &ex_tree, g_nodes, 8u), 0);
@@ -703,12 +706,12 @@ static void test_missing_fops_and_empty_tree(void)
 {
     static fake_ctx_t empty_ctx;
     static const elib_drv_dt_node_t empty_nodes[] = {
-        { "none", &g_empty_fops, &empty_ctx, NULL, 0u, 0u, NULL, 0u },
-        { "nullfops", NULL, &empty_ctx, NULL, 0u, 0u, NULL, 0u }
+        { "none", &g_empty_fops, &empty_ctx, NULL, 0u, 0u, NULL, 0u, 0u },
+        { "nullfops", NULL, &empty_ctx, NULL, 0u, 0u, NULL, 0u, 0u }
     };
     static const elib_drv_dt_t empty_tree = { empty_nodes, 2u };
     elib_drv_node_t *none;
-    unsigned char b[1];
+    uint8_t b[1];
 
     ctx_reset(&empty_ctx);
     CHECK_EQ(elib_drv_init_tree(NULL, &empty_tree, g_nodes, 8u), 0);
@@ -736,16 +739,16 @@ static void test_controller_forwarding(void)
     static fake_ctx_t c2_ctx;
     static fake_ctx_t fdev_ctx;
     static const elib_drv_dt_node_t c2_children[] = {
-        { "fdev", &g_forward_fops, &fdev_ctx, "c2", 0u, 0u, NULL, 0u }
+        { "fdev", &g_forward_fops, &fdev_ctx, "c2", 0u, 0u, NULL, 0u, 0u }
     };
     static const elib_drv_dt_node_t c2_nodes[] = {
         { "c2", &g_full_fops, &c2_ctx, NULL, 0u, 0u,
-          c2_children, 1u }
+          c2_children, 1u, 0u }
     };
     static const elib_drv_dt_t c2_tree = { c2_nodes, 1u };
     elib_drv_node_t *fdev;
-    unsigned char buf[3];
-    unsigned char out[2] = { 9u, 8u };
+    uint8_t buf[3];
+    uint8_t out[2] = { 9u, 8u };
 
     ctx_reset(&c2_ctx);
     ctx_reset(&fdev_ctx);
@@ -762,7 +765,7 @@ static void test_controller_forwarding(void)
 
     {
         static const elib_drv_dt_node_t lonely[] = {
-            { "lonely", &g_forward_fops, &fdev_ctx, NULL, 0u, 0u, NULL, 0u }
+            { "lonely", &g_forward_fops, &fdev_ctx, NULL, 0u, 0u, NULL, 0u, 0u }
         };
         static const elib_drv_dt_t lonely_tree = { lonely, 1u };
 
@@ -781,19 +784,19 @@ static void test_ext_passthrough(void)
     static fake_ctx_t ext_ctrl_ctx;
     static const elib_drv_dt_node_t ext_children[] = {
         { "eeprom", &g_forward_addr_fops, &ext_dev_cfg, "i2cx", 0u, 0u,
-          NULL, 0u }
+          NULL, 0u, 0u }
     };
     static const elib_drv_dt_node_t ext_roots[] = {
         { "i2cx", &g_full_fops, &ext_ctrl_ctx, NULL, 0u, 0u,
-          ext_children, ELIB_DRV_ARRAY_SIZE(ext_children) }
+          ext_children, ELIB_DRV_ARRAY_SIZE(ext_children), 0u }
     };
     static const elib_drv_dt_t ext_tree = {
         ext_roots, ELIB_DRV_ARRAY_SIZE(ext_roots)
     };
     elib_drv_node_t *ctrl;
     elib_drv_node_t *dev;
-    unsigned char buf[4];
-    unsigned char out[4] = { 1u, 2u, 3u, 4u };
+    uint8_t buf[4];
+    uint8_t out[4] = { 1u, 2u, 3u, 4u };
 
     CHECK_EQ(ELIB_DRV_EXT_DEFAULT, 0u);
 
@@ -847,7 +850,7 @@ static void test_foreach_and_stop(void)
 static void test_port_and_node_lock(void)
 {
     elib_drv_node_t *d0;
-    unsigned char buf[1];
+    uint8_t buf[1];
 
     reset_all();
     reset_port();
@@ -882,6 +885,107 @@ static void test_port_and_node_lock(void)
     reset_port();
     CHECK_EQ(elib_drv_init_tree(&g_fake_port, &g_basic_tree, g_nodes, 8u), 0);
     CHECK_EQ(elib_drv_deinit(), 0);
+}
+
+static void test_lock_disabled_node(void)
+{
+    static fake_ctx_t free_ctx;
+    static fake_ctx_t bus_ctx;
+    static fake_ctx_t dev_ctx;
+    /* nl_dev is lock_disabled and forwards to a LOCKED controller: in task
+     * context the device itself never touches a mutex while the controller
+     * still serialises the bus. */
+    static const elib_drv_dt_node_t bus_children[] = {
+        { "nl_dev", &g_forward_fops, &dev_ctx, "locked_bus", 0u, 0u,
+          NULL, 0u, 1u }
+    };
+    static const elib_drv_dt_node_t nl_roots[] = {
+        { "nl_free", &g_full_fops, &free_ctx, NULL, 0u, 0u, NULL, 0u, 1u },
+        { "locked_bus", &g_full_fops, &bus_ctx, NULL, 0u, 100u,
+          bus_children, ELIB_DRV_ARRAY_SIZE(bus_children), 0u }
+    };
+    static const elib_drv_dt_t nl_tree = {
+        nl_roots, ELIB_DRV_ARRAY_SIZE(nl_roots)
+    };
+    elib_drv_node_t *nl_free;
+    elib_drv_node_t *nl_dev;
+    elib_drv_node_t *locked_bus;
+    uint8_t buf[4];
+
+    reset_port();
+    ctx_reset(&free_ctx);
+    ctx_reset(&bus_ctx);
+    ctx_reset(&dev_ctx);
+    CHECK_EQ(elib_drv_init_tree(&g_fake_port, &nl_tree, g_nodes, 8u), 0);
+
+    /* only locked_bus got a mutex: 3 nodes, 2 of them lock_disabled */
+    CHECK_EQ(g_mutex_create_calls, 1);
+
+    nl_free = elib_drv_node_find("nl_free");
+    nl_dev = elib_drv_node_find("nl_dev");
+    locked_bus = elib_drv_node_find("locked_bus");
+    CHECK(nl_free != NULL && nl_dev != NULL && locked_bus != NULL);
+
+    /* lock_disabled node: I/O works and never touches the mutex */
+    g_mutex_lock_calls = 0;
+    g_mutex_unlock_calls = 0;
+    CHECK_EQ(elib_drv_read(nl_free, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(elib_drv_write(nl_free, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(elib_drv_ioctl(nl_free, ELIB_DRV_IOC(1u, 1u), NULL), 0);
+    CHECK_EQ(g_mutex_lock_calls, 0);
+    CHECK_EQ(g_mutex_unlock_calls, 0);
+
+    /* node_lock/node_unlock are no-ops returning 0 on such a node */
+    CHECK_EQ(elib_drv_node_lock(nl_free, 50u), 0);
+    CHECK_EQ(elib_drv_node_unlock(nl_free), 0);
+    CHECK_EQ(g_mutex_lock_calls, 0);
+    CHECK_EQ(g_mutex_unlock_calls, 0);
+
+    /* open/close skip the mutex too */
+    CHECK_EQ(elib_drv_open(nl_free, 0u), 0);
+    CHECK_EQ(elib_drv_close(nl_free), 0);
+    CHECK_EQ(g_mutex_lock_calls, 0);
+    CHECK_EQ(g_mutex_unlock_calls, 0);
+
+    /* the locked node still locks exactly once per call */
+    g_mutex_lock_calls = 0;
+    g_mutex_unlock_calls = 0;
+    CHECK_EQ(elib_drv_read(locked_bus, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(g_mutex_lock_calls, 1);
+    CHECK_EQ(g_mutex_unlock_calls, 1);
+
+    /* mixed chain: lock_disabled device adds no lock of its own, the locked
+     * controller takes exactly one */
+    g_mutex_lock_calls = 0;
+    g_mutex_unlock_calls = 0;
+    bus_ctx.read_calls = 0;
+    CHECK_EQ(elib_drv_read(nl_dev, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(g_mutex_lock_calls, 1);
+    CHECK_EQ(g_mutex_unlock_calls, 1);
+    CHECK_EQ(dev_ctx.read_calls, 0);
+    CHECK_EQ(bus_ctx.read_calls, 1);
+
+    CHECK_EQ(elib_drv_deinit(), 0);
+    /* only the one created lock was destroyed */
+    CHECK_EQ(g_mutex_destroy_calls, 1);
+
+    /* bare metal (NULL port): same behaviour, nothing created or touched */
+    reset_port();
+    ctx_reset(&free_ctx);
+    ctx_reset(&bus_ctx);
+    ctx_reset(&dev_ctx);
+    CHECK_EQ(elib_drv_init_tree(NULL, &nl_tree, g_nodes, 8u), 0);
+    CHECK_EQ(g_mutex_create_calls, 0);
+    nl_free = elib_drv_node_find("nl_free");
+    CHECK_EQ(elib_drv_read(nl_free, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(g_mutex_lock_calls, 0);
+    CHECK_EQ(elib_drv_deinit(), 0);
+    CHECK_EQ(g_mutex_destroy_calls, 0);
 }
 
 static void test_logging(void)
@@ -930,7 +1034,7 @@ static void test_logging(void)
 
 static void test_api_when_not_initialized(void)
 {
-    unsigned char b[1];
+    uint8_t b[1];
 
     (void)elib_drv_deinit();
     CHECK(elib_drv_node_find("x") == NULL);
@@ -958,6 +1062,7 @@ int main(void)
     RUN_TEST(test_ext_passthrough);
     RUN_TEST(test_foreach_and_stop);
     RUN_TEST(test_port_and_node_lock);
+    RUN_TEST(test_lock_disabled_node);
     RUN_TEST(test_logging);
     RUN_TEST(test_api_when_not_initialized);
 

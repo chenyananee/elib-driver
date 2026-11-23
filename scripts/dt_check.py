@@ -42,6 +42,7 @@ FIELD_ORDER = [
     "lock_timeout_ms",
     "children",
     "child_count",
+    "lock_disabled",
 ]
 
 KNOWN_FLAGS = {
@@ -632,6 +633,7 @@ def csv_rows(report: TreeReport) -> list[list[str]]:
             raw_field(n, "flags") or "0",
             raw_field(n, "lock_timeout_ms") or "0",
             raw_field(n, "child_count") or "0",
+            raw_field(n, "lock_disabled") or "0",
         ])
     return rows
 
@@ -648,6 +650,7 @@ def render_tree_node(
         ("flags", raw_field(node, "flags")),
         ("lock_timeout_ms", raw_field(node, "lock_timeout_ms")),
         ("child_count", raw_field(node, "child_count")),
+        ("lock_disabled", raw_field(node, "lock_disabled")),
     )
     for key, value in fields:
         if value is not None:
@@ -694,7 +697,7 @@ def print_csv(report: TreeReport) -> None:
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow([
         "name", "fops", "ctx", "controller", "flags",
-        "lock_timeout_ms", "child_count",
+        "lock_timeout_ms", "child_count", "lock_disabled",
     ])
     writer.writerows(csv_rows(report))
 
@@ -708,6 +711,7 @@ def node_json(node: NodeInfo) -> dict[str, Any]:
         "flags": raw_field(node, "flags") or "0",
         "lock_timeout_ms": raw_field(node, "lock_timeout_ms") or "0",
         "child_count": raw_field(node, "child_count") or "0",
+        "lock_disabled": raw_field(node, "lock_disabled") or "0",
         "children": [node_json(child) for child in node.child_nodes],
     }
 

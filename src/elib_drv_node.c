@@ -17,8 +17,13 @@ static uint32_t node_timeout(const elib_drv_node_t *node)
 
 static int lock_node(elib_drv_node_t *node)
 {
-    int rc = elib_drv_lock_helper(node->lock, node_timeout(node));
+    int rc;
 
+    if (node->lock == NULL) {
+        return 0;                  /* lock_disabled or bare metal: never locked */
+    }
+
+    rc = elib_drv_lock_helper(node->lock, node_timeout(node));
     if (rc != 0) {
         ELIB_DRV_LOG("elib_drv: E: %s lock timeout", node->dt->name);
     }
@@ -256,12 +261,12 @@ const char *elib_drv_node_controller_name(const elib_drv_node_t *node)
     return node->controller->dt->name;
 }
 
-unsigned elib_drv_node_open_count(const elib_drv_node_t *node)
+uint32_t elib_drv_node_open_count(const elib_drv_node_t *node)
 {
-    return node_valid(node) ? (unsigned)node->open_count : 0u;
+    return node_valid(node) ? (uint32_t)node->open_count : 0u;
 }
 
-unsigned elib_drv_node_child_count(const elib_drv_node_t *node)
+uint32_t elib_drv_node_child_count(const elib_drv_node_t *node)
 {
-    return node_valid(node) ? (unsigned)node->child_count : 0u;
+    return node_valid(node) ? (uint32_t)node->child_count : 0u;
 }

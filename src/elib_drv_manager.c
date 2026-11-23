@@ -31,11 +31,11 @@ void elib_drv_unlock_helper(void *lock)
     }
 }
 
-static void fill_handles(const elib_drv_dt_node_t *dt_nodes, unsigned count,
-                         elib_drv_node_t *out, unsigned *index,
+static void fill_handles(const elib_drv_dt_node_t *dt_nodes, uint32_t count,
+                         elib_drv_node_t *out, uint32_t *index,
                          elib_drv_node_t *parent)
 {
-    unsigned i;
+    uint32_t i;
 
     for (i = 0u; i < count; ++i) {
         elib_drv_node_t *handle = &out[*index];
@@ -56,9 +56,9 @@ static void fill_handles(const elib_drv_dt_node_t *dt_nodes, unsigned count,
     }
 }
 
-static int validate_names(const elib_drv_node_t *nodes, unsigned count)
+static int validate_names(const elib_drv_node_t *nodes, uint32_t count)
 {
-    unsigned i, j;
+    uint32_t i, j;
 
     for (i = 0u; i < count; ++i) {
         const char *name = nodes[i].dt->name;
@@ -76,9 +76,9 @@ static int validate_names(const elib_drv_node_t *nodes, unsigned count)
 }
 
 static elib_drv_node_t *find_node_in_array(elib_drv_node_t *nodes,
-                                           unsigned count, const char *name)
+                                           uint32_t count, const char *name)
 {
-    unsigned i;
+    uint32_t i;
 
     if (name == NULL) {
         return NULL;
@@ -92,9 +92,9 @@ static elib_drv_node_t *find_node_in_array(elib_drv_node_t *nodes,
     return NULL;
 }
 
-static int resolve_controllers(elib_drv_node_t *nodes, unsigned count)
+static int resolve_controllers(elib_drv_node_t *nodes, uint32_t count)
 {
-    unsigned i;
+    uint32_t i;
 
     for (i = 0u; i < count; ++i) {
         const char *name = nodes[i].dt->controller;
@@ -122,7 +122,7 @@ static int resolve_controllers(elib_drv_node_t *nodes, unsigned count)
     return 0;
 }
 
-static int init_node(elib_drv_node_t *node, unsigned depth)
+static int init_node(elib_drv_node_t *node, uint32_t depth)
 {
     int rc;
 
@@ -163,9 +163,9 @@ static int init_node(elib_drv_node_t *node, unsigned depth)
     return 0;
 }
 
-static void destroy_locks(elib_drv_node_t *nodes, unsigned count)
+static void destroy_locks(elib_drv_node_t *nodes, uint32_t count)
 {
-    unsigned i;
+    uint32_t i;
 
     if (nodes == NULL || elib_drv_g_manager.port == NULL) {
         return;
@@ -195,7 +195,7 @@ static int rollback_init(elib_drv_manager_t *mgr, int error)
     uint32_t order = mgr->init_seq;
 
     while (order > 0u) {
-        unsigned i;
+        uint32_t i;
 
         for (i = 0u; i < mgr->node_count; ++i) {
             elib_drv_node_t *node = &mgr->nodes[i];
@@ -222,10 +222,10 @@ static int rollback_init(elib_drv_manager_t *mgr, int error)
 int elib_drv_init_tree(const elib_drv_port_t *port,
                        const elib_drv_dt_t *tree,
                        elib_drv_node_t *nodes,
-                       unsigned node_capacity)
+                       uint32_t node_capacity)
 {
-    unsigned node_count = 0u;
-    unsigned i = 0u;
+    uint32_t node_count = 0u;
+    uint32_t i = 0u;
     int rc;
 
     if (elib_drv_g_manager.initialized) {
@@ -269,13 +269,17 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
 
     elib_drv_g_manager.port = port;
     for (i = 0u; i < node_count; ++i) {
-        if (port != NULL) {
-            nodes[i].lock = port->mutex_create(nodes[i].dt->name);
-            if (nodes[i].lock == NULL) {
-                destroy_locks(nodes, node_count);
-                reset_manager();
-                return -ELIB_DRV_ERR_LOCK;
-            }
+        if (port == NULL) {
+            continue;
+        }
+        if (nodes[i].dt->lock_disabled != 0u) {
+            continue;              /* never locked: leave lock NULL */
+        }
+        nodes[i].lock = port->mutex_create(nodes[i].dt->name);
+        if (nodes[i].lock == NULL) {
+            destroy_locks(nodes, node_count);
+            reset_manager();
+            return -ELIB_DRV_ERR_LOCK;
         }
     }
 
@@ -305,7 +309,7 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
 int elib_drv_deinit(void)
 {
     elib_drv_manager_t *mgr = &elib_drv_g_manager;
-    unsigned i;
+    uint32_t i;
     uint32_t order;
     int first_error = 0;
 
@@ -356,7 +360,7 @@ int elib_drv_deinit(void)
 
 elib_drv_node_t *elib_drv_node_find(const char *name)
 {
-    unsigned i;
+    uint32_t i;
 
     if (!elib_drv_g_manager.initialized || name == NULL) {
         return NULL;
@@ -374,7 +378,7 @@ elib_drv_node_t *elib_drv_node_find(const char *name)
 int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),
                           void *arg)
 {
-    unsigned i;
+    uint32_t i;
 
     if (!elib_drv_g_manager.initialized) {
         return -ELIB_DRV_ERR_NOT_INITIALIZED;
@@ -393,7 +397,7 @@ int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),
     return 0;
 }
 
-int elib_drv_set_log(elib_drv_log_fn fn, unsigned newline)
+int elib_drv_set_log(elib_drv_log_fn fn, uint32_t newline)
 {
     const char *eol;
 

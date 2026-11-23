@@ -19,6 +19,14 @@
  *    spi chip-select index, RS-485 slave address, ... Because the target
  *    travels with every call, "select target + transfer" happens inside one
  *    lock hold and never races another caller.
+ *  - One lock per node: init_tree creates it unless the node sets
+ *    lock_disabled, in which case that node is never locked at any stage (no
+ *    mutex_create, no lock/unlock, no mutex_destroy) and its read/write/ioctl
+ *    may therefore run from an ISR. Locks are per node, so locked and
+ *    lock_disabled nodes mix freely; but an ISR must only reach nodes whose
+ *    ENTIRE forwarding chain is lock_disabled, otherwise it blocks on an upper
+ *    node's mutex and deadlocks. All counts and flags use fixed width types
+ *    (uint32_t/uint8_t); only status returns use int and byte lengths size_t.
  *  - Optional printf style flow log, called outside the framework locks.
  */
 #ifndef ELIB_DRV_H
@@ -31,7 +39,7 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "3.0.0"
+#define ELIB_DRV_VERSION "3.1.0"
 
 /* passed through to the port unchanged: wait for the mutex forever */
 #define ELIB_DRV_WAIT_FOREVER  UINT32_MAX
@@ -89,7 +97,7 @@ typedef int (*elib_drv_log_fn)(const char *fmt, ...);
 #define ELIB_DRV_LOG_NEWLINE_LF    1u
 #define ELIB_DRV_LOG_NEWLINE_CRLF  2u
 
-int elib_drv_set_log(elib_drv_log_fn fn, unsigned newline);
+int elib_drv_set_log(elib_drv_log_fn fn, uint32_t newline);
 
 /* ---- unified node fops -------------------------------------------------- */
 
@@ -116,7 +124,15 @@ typedef struct {
  * ctx: the only per-node user pointer. Hardware configuration and driver
  * state both live behind it; the driver casts it to its own type.
  * children: any node may have children; a node acting as a controller should
- * list its devices here. Depth is limited by ELIB_DRV_DT_MAX_DEPTH. */
+ * list its devices here. Depth is limited by ELIB_DRV_DT_MAX_DEPTH.
+ * lock_timeout_ms: 0 = wait forever, >0 = milliseconds. Ignored when
+ * lock_disabled is set.
+ * lock_disabled: nonzero = this node is NEVER locked. init skips
+ * mutex_create, every I/O call skips lock/unlock, node_lock()/node_unlock()
+ * become no-ops returning 0, and deinit skips mutex_destroy. This is what
+ * makes a node usable from an ISR. It only affects this node: an ISR that
+ * forwards to an upper node still needs that upper node to be lock_disabled
+ * too, otherwise it deadlocks on the upper mutex. */
 typedef struct elib_drv_dt_node {
     const char    *name;          /* globally unique, required */
     const elib_drv_fops_t *fops;  /* optional */
@@ -125,12 +141,13 @@ typedef struct elib_drv_dt_node {
     uint32_t       flags;         /* ELIB_DRV_DEV_F_* */
     uint32_t       lock_timeout_ms;
     const struct elib_drv_dt_node *children;
-    unsigned       child_count;
+    uint32_t       child_count;
+    uint8_t        lock_disabled; /* nonzero: never lock this node (ISR) */
 } elib_drv_dt_node_t;
 
 typedef struct {
     const elib_drv_dt_node_t *children;   /* root nodes */
-    unsigned                  child_count;
+    uint32_t                  child_count;
 } elib_drv_dt_t;
 
 /* ---- runtime node handle ------------------------------------------------
@@ -178,17 +195,18 @@ typedef struct {
  * the handle array. Returns 0 and sets *out_count on success. An empty tree
  * yields 0. Returns -INVALID_PARAM for NULL arguments, inconsistent
  * children pointers/counts, or a tree deeper than ELIB_DRV_DT_MAX_DEPTH. */
-int elib_drv_dt_node_count(const elib_drv_dt_t *tree, unsigned *out_count);
+int elib_drv_dt_node_count(const elib_drv_dt_t *tree, uint32_t *out_count);
 
 /* Initialize from the tree. nodes/node_capacity is the caller supplied handle
  * array; capacity must be >= the tree node count (see dt_node_count()).
  * Every node is initialized automatically, controller before dependent node.
+ * Nodes with lock_disabled get no lock; every other node gets one.
  * fops->init may be called again after a deinit/re-init cycle, so fops must be
  * idempotent. */
 int elib_drv_init_tree(const elib_drv_port_t *port,
                        const elib_drv_dt_t *tree,
                        elib_drv_node_t *nodes,
-                       unsigned node_capacity);
+                       uint32_t node_capacity);
 int elib_drv_deinit(void);
 
 /* Find by node name. Returns NULL when not initialized or not found. */
@@ -215,7 +233,16 @@ int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),
  * lock hold, never racing another caller.
  *
  * read/write require buf != NULL when len != 0; a driver result larger than
- * len is mapped to -IO. Missing fops hooks return -NOT_SUPPORTED. */
+ * len is mapped to -IO. Missing fops hooks return -NOT_SUPPORTED.
+ *
+ * ISR use: only nodes with lock_disabled may be touched from an interrupt.
+ * There the lock is skipped entirely, so read/write/ioctl never block and
+ * produce no log record. Allowed in an ISR: read/write/ioctl, node_find(),
+ * of_*() and the accessors (all read only). Forbidden: open/close, init/deinit
+ * (they log and rewrite the manager) and any call that would reach a locked
+ * node -- the whole forwarding chain must be lock_disabled. The fops of such
+ * a node must provide their own ISR safety (lock-free ring, irq mask inside
+ * the driver). */
 int elib_drv_open(elib_drv_node_t *node, uint32_t flags);
 int elib_drv_close(elib_drv_node_t *node);
 int elib_drv_read(elib_drv_node_t *node, uint32_t ext,
@@ -225,7 +252,8 @@ int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
 int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 
 /* Explicit node lock, for drivers that need to group several operations on a
- * controller. The same lock is taken by framework I/O. */
+ * controller. The same lock is taken by framework I/O. On a lock_disabled
+ * node (or with a NULL port) this is a no-op that returns 0. */
 int elib_drv_node_lock(elib_drv_node_t *node, uint32_t timeout_ms);
 int elib_drv_node_unlock(elib_drv_node_t *node);
 
@@ -235,8 +263,8 @@ const char *elib_drv_node_name(const elib_drv_node_t *node);
 void       *elib_drv_node_ctx(const elib_drv_node_t *node);
 elib_drv_node_t *elib_drv_node_controller(const elib_drv_node_t *node);
 const char *elib_drv_node_controller_name(const elib_drv_node_t *node);
-unsigned    elib_drv_node_open_count(const elib_drv_node_t *node);
-unsigned    elib_drv_node_child_count(const elib_drv_node_t *node);
+uint32_t    elib_drv_node_open_count(const elib_drv_node_t *node);
+uint32_t    elib_drv_node_child_count(const elib_drv_node_t *node);
 
 /* ---- of style tree queries ---------------------------------------------
  *
@@ -247,7 +275,7 @@ const void *elib_drv_of_config(const elib_drv_dt_node_t *dt);
 const char *elib_drv_of_name(const elib_drv_dt_node_t *dt);
 const char *elib_drv_of_controller(const elib_drv_dt_node_t *dt);
 const elib_drv_dt_node_t *elib_drv_of_children(
-    const elib_drv_dt_node_t *dt, unsigned *child_count);
+    const elib_drv_dt_node_t *dt, uint32_t *child_count);
 
 #ifdef __cplusplus
 }

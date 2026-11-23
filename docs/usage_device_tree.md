@@ -36,7 +36,8 @@ typedef struct elib_drv_dt_node {
     uint32_t       flags;
     uint32_t       lock_timeout_ms;
     const struct elib_drv_dt_node *children;
-    unsigned       child_count;
+    uint32_t       child_count;
+    uint8_t        lock_disabled;
 } elib_drv_dt_node_t;
 ```
 
@@ -47,9 +48,10 @@ typedef struct elib_drv_dt_node {
 | `ctx` | 唯一用户指针；硬件配置/状态都放这里，驱动自行强转 |
 | `controller` | 可选 controller 节点名；为 NULL 时若为子节点则用父节点 |
 | `flags` | `ELIB_DRV_DEV_F_*`；当前支持 `EXCLUSIVE` |
-| `lock_timeout_ms` | 节点锁超时；0 表示 `ELIB_DRV_WAIT_FOREVER` |
+| `lock_timeout_ms` | 节点锁超时；0 表示 `ELIB_DRV_WAIT_FOREVER`；`lock_disabled` 非 0 时无效 |
 | `children` | 子节点数组，可为 NULL |
 | `child_count` | 子节点数量；children 非 NULL 时可为 0 |
+| `lock_disabled` | 非 0 = 该节点全程不加锁（init 不建锁、I/O 不加不放、`node_lock/unlock` 为 no-op），供 ISR 访问；只作用于本节点 |
 
 ## controller 解析
 
@@ -65,7 +67,7 @@ typedef struct elib_drv_dt_node {
 `elib_drv_dt_node_count()` 统计整棵树的节点数，可在 init 前调用：
 
 ```c
-unsigned n = 0u;
+uint32_t n = 0u;
 
 if (elib_drv_dt_node_count(&tree, &n) != 0) {
     return -1;
@@ -108,7 +110,9 @@ free(nodes);
 ```c
 static const elib_drv_dt_node_t uart_children[] = {
     { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0", .lock_timeout_ms = 0u },
+      .controller = "uart0", .lock_timeout_ms = 0u,
+      /* 可从中断访问：此时整条链路（含 uart0）都要 lock_disabled */
+      .lock_disabled = 1u },
 };
 
 static const elib_drv_dt_node_t i2c_children[] = {
@@ -138,7 +142,7 @@ static const elib_drv_dt_t tree = {
 ```c
 const elib_drv_dt_node_t *dt = elib_drv_of_find("i2c1");
 const i2c_cfg_t *cfg = (const i2c_cfg_t *)elib_drv_of_config(dt);
-unsigned child_count = 0u;
+uint32_t child_count = 0u;
 const elib_drv_dt_node_t *children =
     elib_drv_of_children(dt, &child_count);
 ```

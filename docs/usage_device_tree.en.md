@@ -39,7 +39,8 @@ typedef struct elib_drv_dt_node {
     uint32_t       flags;
     uint32_t       lock_timeout_ms;
     const struct elib_drv_dt_node *children;
-    unsigned       child_count;
+    uint32_t       child_count;
+    uint8_t        lock_disabled;
 } elib_drv_dt_node_t;
 ```
 
@@ -50,9 +51,10 @@ typedef struct elib_drv_dt_node {
 | `ctx` | The only user pointer; hardware config/state lives here and the driver casts it |
 | `controller` | Optional controller node name; NULL means parent node (if any) |
 | `flags` | `ELIB_DRV_DEV_F_*`; currently `EXCLUSIVE` |
-| `lock_timeout_ms` | Node lock timeout; 0 means `ELIB_DRV_WAIT_FOREVER` |
+| `lock_timeout_ms` | Node lock timeout; 0 means `ELIB_DRV_WAIT_FOREVER`; ignored when `lock_disabled` is set |
 | `children` | Child array, may be NULL |
 | `child_count` | Child count; may be 0 when children is NULL |
+| `lock_disabled` | Nonzero = this node is never locked (no mutex_create, no lock/unlock, `node_lock/unlock` are no-ops), so it may be used from an ISR; affects this node only |
 
 ## Controller Resolution
 
@@ -69,7 +71,7 @@ Names must be non-empty and globally unique; a duplicate returns
 `elib_drv_dt_node_count()` counts all tree nodes and can be called before init:
 
 ```c
-unsigned n = 0u;
+uint32_t n = 0u;
 
 if (elib_drv_dt_node_count(&tree, &n) != 0) {
     return -1;
@@ -115,7 +117,9 @@ free(nodes);
 ```c
 static const elib_drv_dt_node_t uart_children[] = {
     { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0", .lock_timeout_ms = 0u },
+      .controller = "uart0", .lock_timeout_ms = 0u,
+      /* usable from an ISR: the whole chain (uart0 too) must be lock_disabled */
+      .lock_disabled = 1u },
 };
 
 static const elib_drv_dt_node_t i2c_children[] = {
@@ -145,7 +149,7 @@ static const elib_drv_dt_t tree = {
 ```c
 const elib_drv_dt_node_t *dt = elib_drv_of_find("i2c1");
 const i2c_cfg_t *cfg = (const i2c_cfg_t *)elib_drv_of_config(dt);
-unsigned child_count = 0u;
+uint32_t child_count = 0u;
 const elib_drv_dt_node_t *children =
     elib_drv_of_children(dt, &child_count);
 ```

@@ -59,6 +59,10 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
   `-ELIB_DRV_ERR_IO`.
 - Missing fops return `-ELIB_DRV_ERR_NOT_SUPPORTED`.
 - `buf == NULL && len != 0` returns `-INVALID_PARAM`.
+- A node with `lock_disabled = 1` takes **no lock at all**, so the call never
+  blocks and never logs, and may be made from an ISR; see
+  [usage_porting](usage_porting.en.md#interrupts-isr) for the lock and
+  concurrency rules.
 
 ## The ext Target Selector
 
@@ -145,7 +149,9 @@ if (elib_drv_node_lock(ctrl, 100u) != 0) {
 ```
 
 `elib_drv_read/write/ioctl` lock the node themselves; do not call them while
-already holding the same node lock.
+already holding the same node lock. On a node with `lock_disabled = 1`,
+`node_lock()/unlock()` are no-ops returning 0, so neither self-deadlock nor
+blocking can happen there.
 
 ## Errors and Return Values
 

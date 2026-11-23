@@ -113,13 +113,13 @@ static const elib_drv_fops_t g_excl_fops = {
 };
 
 static const elib_drv_dt_node_t g_bus_children[] = {
-    { "mt", &g_mt_fops, NULL, NULL, 0u, 0u, NULL, 0u },
+    { "mt", &g_mt_fops, NULL, NULL, 0u, 0u, NULL, 0u, 0u },
     { "excl", &g_excl_fops, NULL, NULL, ELIB_DRV_DEV_F_EXCLUSIVE,
-      0u, NULL, 0u }
+      0u, NULL, 0u, 0u }
 };
 static const elib_drv_dt_node_t g_roots[] = {
     { "bus", &g_bus_fops, NULL, NULL, 0u, 0u,
-      g_bus_children, ELIB_DRV_ARRAY_SIZE(g_bus_children) }
+      g_bus_children, ELIB_DRV_ARRAY_SIZE(g_bus_children), 0u }
 };
 static const elib_drv_dt_t g_tree = {
     g_roots, ELIB_DRV_ARRAY_SIZE(g_roots)

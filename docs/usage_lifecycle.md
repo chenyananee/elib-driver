@@ -10,7 +10,7 @@
 int elib_drv_init_tree(const elib_drv_port_t *port,
                        const elib_drv_dt_t *tree,
                        elib_drv_node_t *nodes,
-                       unsigned node_capacity);
+                       uint32_t node_capacity);
 ```
 
 - `port == NULL`：裸机/单线程，不创建锁。
@@ -27,7 +27,8 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
 5. 节点名非空且全局唯一。
 6. `controller` 字符串解析：显式名字优先，否则父节点；显式名字必须存在且
    不能指向自己。
-7. 为每个节点创建锁（有 port 时）；失败销毁已创建锁并返回 `-LOCK`。
+7. 为除 `lock_disabled` 外的节点创建锁（有 port 时）；失败销毁已创建锁并返回
+   `-LOCK`。
 
 ## 自动 controller-first 初始化
 

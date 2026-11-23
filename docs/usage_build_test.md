@@ -86,6 +86,10 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
   返回值 > len
 - `ext` 透传：直接调用与 device 转发两种路径都验证 fops 收到原值，
   `ELIB_DRV_EXT_DEFAULT == 0`
+- `lock_disabled`：init 只给加锁节点建锁、屏蔽锁节点的 I/O 与
+  `node_lock/unlock` 都不触碰互斥量、deinit 只销毁已创建的锁、
+  混合链路中屏蔽锁设备自身 0 次加锁而加锁 controller 恰好 1 次、
+  `port == NULL` 行为一致
 - controller 转发：device 按名查 controller 并调用统一 I/O
 - 日志：LF/CRLF/NONE、跨 init/deinit 保留、非法行尾
 - port：锁创建/加锁/解锁计数、创建失败、锁失败

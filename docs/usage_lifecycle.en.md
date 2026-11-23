@@ -10,7 +10,7 @@
 int elib_drv_init_tree(const elib_drv_port_t *port,
                        const elib_drv_dt_t *tree,
                        elib_drv_node_t *nodes,
-                       unsigned node_capacity);
+                       uint32_t node_capacity);
 ```
 
 - `port == NULL`: bare metal/single threaded; no locks are created.
@@ -28,8 +28,8 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
 5. Node names non-empty and globally unique.
 6. Resolve `controller`: explicit name first, otherwise parent; an explicit name
    must exist and must not point to itself.
-7. Create one lock per node (when a port is supplied); on failure destroy the
-   created locks and return `-LOCK`.
+7. Create one lock per node except `lock_disabled` ones (when a port is
+   supplied); on failure destroy the created locks and return `-LOCK`.
 
 ## Automatic Controller-First Init
 

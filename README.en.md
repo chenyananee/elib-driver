@@ -22,10 +22,13 @@ I/O and direct controller access share one `open/close/read/write/ioctl` API.
   caller.
 - RTOS agnostic: `elib_drv_port_t` provides mutex create/destroy/lock/unlock;
   `NULL` port means bare metal.
+- A node can be made completely lock-free: with `lock_disabled = 1` init skips
+  mutex creation and I/O never locks, so it may be called from an ISR. Locks are
+  per node, so lock-free and locked nodes mix without interfering.
 - Optional printf-style flow log, printed outside locks, with line-ending
   selection and full compile-time removal.
 
-Current version: **3.0.0** (`ELIB_DRV_VERSION`).
+Current version: **3.1.0** (`ELIB_DRV_VERSION`).
 
 ## Features
 
@@ -139,7 +142,7 @@ static elib_drv_node_t g_nodes[2];
 
 int app_boot(void)
 {
-    unsigned node_count = 0u;
+    uint32_t node_count = 0u;
     elib_drv_node_t *sensor;
     elib_drv_node_t *uart;
     uint8_t buf[16];
@@ -175,7 +178,7 @@ int app_boot(void)
 Allocating the handle array at runtime (caller still owns the memory):
 
 ```c
-unsigned n = 0u;
+uint32_t n = 0u;
 elib_drv_node_t *nodes;
 
 if (elib_drv_dt_node_count(&tree, &n) != 0) {
@@ -230,6 +233,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
     "flags": "0",
     "lock_timeout_ms": "100u",
     "child_count": "ELIB_DRV_ARRAY_SIZE(i2c_children)",
+    "lock_disabled": "0",
     "children": [
       {
         "name": "eeprom",
@@ -239,6 +243,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
         "flags": "ELIB_DRV_DEV_F_EXCLUSIVE",
         "lock_timeout_ms": "100u",
         "child_count": "0",
+        "lock_disabled": "0",
         "children": []
       },
       {
@@ -249,6 +254,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
         "flags": "0",
         "lock_timeout_ms": "50u",
         "child_count": "0",
+        "lock_disabled": "0",
         "children": []
       }
     ]
@@ -257,10 +263,11 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
 ```
 
 The output contains only `name`, `fops`, `ctx`, `controller`, `flags`,
-`lock_timeout_ms`, `child_count` and nested `children`. The summary, errors
-and warnings go to stderr, so `> report.json` leaves only the tree in the file.
-It checks duplicate names, missing controllers, controller cycles, undeclared
-children arrays, `child_count` mismatches, depth and handle capacity.
+`lock_timeout_ms`, `child_count`, `lock_disabled` and nested `children`. The
+summary, errors and warnings go to stderr, so `> report.json` leaves only the
+tree in the file. It checks duplicate names, missing controllers, controller
+cycles, undeclared children arrays, `child_count` mismatches, depth and handle
+capacity.
 
 ```bash
 # auto-select root arrays
@@ -337,6 +344,11 @@ result greater than `len` is mapped to `-ELIB_DRV_ERR_IO`.
 
 - One lock per node; timeout is `lock_timeout_ms`, where 0 means
   `ELIB_DRV_WAIT_FOREVER`.
+- A node with `lock_disabled = 1` never creates, takes or releases a lock and
+  `node_lock()` is a no-op; such nodes may be used from an ISR, but the **whole
+  forwarding chain** must be `lock_disabled`, otherwise the call deadlocks on an
+  upper node's mutex -- see
+  [docs/usage_porting.en.md](docs/usage_porting.en.md#interrupts-isr).
 - `read/write/ioctl` call fops under the node lock; `open/close` do the same.
 - Device forwarding uses `device node lock -> controller node lock`; the reverse
   order is forbidden, and a node's fops must not call I/O on the same node.

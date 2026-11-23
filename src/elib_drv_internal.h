@@ -19,7 +19,7 @@ typedef struct {
 
     const elib_drv_dt_t *tree;
     elib_drv_node_t *nodes;
-    unsigned node_count;
+    uint32_t node_count;
     uint32_t init_seq;             /* order assigned to successfully initialized nodes */
 } elib_drv_manager_t;
 
@@ -31,7 +31,7 @@ int  elib_drv_lock_helper(void *lock, uint32_t timeout_ms);
 void elib_drv_unlock_helper(void *lock);
 
 /* Internal tree helpers shared by manager/node code. */
-int elib_drv_tree_count(const elib_drv_dt_t *tree, unsigned *out_count);
+int elib_drv_tree_count(const elib_drv_dt_t *tree, uint32_t *out_count);
 const elib_drv_dt_node_t *elib_drv_tree_find_dt(const elib_drv_dt_t *tree,
                                                 const char *name);
 elib_drv_node_t *elib_drv_node_from_dt(const elib_drv_dt_node_t *dt);

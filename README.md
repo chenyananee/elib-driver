@@ -17,9 +17,11 @@
 - `ext` 目标选择符：i2c 传设备地址、spi 传 CS 序号、485 传站号；目标随每次
   调用传递，"选目标 + 传输"天然在一次持锁内完成，不会与其它调用者竞争
 - RTOS 无关：`elib_drv_port_t` 提供互斥量创建/销毁/加锁/解锁；`NULL` port 即裸机
+- 节点可配置为完全不加锁：`lock_disabled = 1` 的节点 init 不建锁、I/O 不加不放，
+  可从中断调用；锁按节点独立，与加锁节点混用互不影响
 - 可选 printf 风格流程日志，锁外打印，支持整段裁剪和行尾配置
 
-当前版本：**3.0.0**（`ELIB_DRV_VERSION`）。
+当前版本：**3.1.0**（`ELIB_DRV_VERSION`）。
 
 ## 特性
 
@@ -126,7 +128,7 @@ static elib_drv_node_t g_nodes[2];
 
 int app_boot(void)
 {
-    unsigned node_count = 0u;
+    uint32_t node_count = 0u;
     elib_drv_node_t *sensor;
     elib_drv_node_t *uart;
     uint8_t buf[16];
@@ -162,7 +164,7 @@ int app_boot(void)
 运行时申请句柄（仍由用户负责释放）：
 
 ```c
-unsigned n = 0u;
+uint32_t n = 0u;
 elib_drv_node_t *nodes;
 
 if (elib_drv_dt_node_count(&tree, &n) != 0) {
@@ -216,6 +218,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
     "flags": "0",
     "lock_timeout_ms": "100u",
     "child_count": "ELIB_DRV_ARRAY_SIZE(i2c_children)",
+    "lock_disabled": "0",
     "children": [
       {
         "name": "eeprom",
@@ -225,6 +228,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
         "flags": "ELIB_DRV_DEV_F_EXCLUSIVE",
         "lock_timeout_ms": "100u",
         "child_count": "0",
+        "lock_disabled": "0",
         "children": []
       },
       {
@@ -235,6 +239,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
         "flags": "0",
         "lock_timeout_ms": "50u",
         "child_count": "0",
+        "lock_disabled": "0",
         "children": []
       }
     ]
@@ -243,9 +248,10 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
 ```
 
 输出只包含 `name`、`fops`、`ctx`、`controller`、`flags`、`lock_timeout_ms`、
-`child_count` 和嵌套 `children`。诊断摘要、错误和警告写到 stderr，因此
-`> report.json` 得到的文件只有树本身。脚本检查重名、缺失 controller、
-controller 环、children 数组未声明、`child_count` 不一致、深度超限和句柄容量。
+`child_count`、`lock_disabled` 和嵌套 `children`。诊断摘要、错误和警告写到
+stderr，因此 `> report.json` 得到的文件只有树本身。脚本检查重名、缺失
+controller、controller 环、children 数组未声明、`child_count` 不一致、
+深度超限和句柄容量。
 
 ```bash
 # 自动选择根数组
@@ -318,6 +324,10 @@ device 转发:
 ## 锁、并发与 controller 转发
 
 - 每个节点一把锁，超时取节点 `lock_timeout_ms`；0 表示 `WAIT_FOREVER`。
+- 树节点 `lock_disabled = 1` 时该节点全程不建锁/不加锁/不放锁，`node_lock()`
+  是空操作；这类节点可从中断访问，但**整条转发链**都必须 `lock_disabled`，
+  否则会卡在上层锁上死锁，详见
+  [docs/usage_porting.md](docs/usage_porting.md#中断isr)。
 - `read/write/ioctl` 在节点锁内调用 fops；`open/close` 也在节点锁内。
 - device 转发调用 controller I/O 时顺序为 `device 节点锁 → controller 节点锁`；
   禁止反向，也禁止在同一节点 fops 内再次调用该节点的 I/O。

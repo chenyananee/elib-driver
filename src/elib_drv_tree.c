@@ -3,10 +3,10 @@
 
 #include <string.h>
 
-static int count_children(const elib_drv_dt_node_t *nodes, unsigned count,
-                          unsigned depth, unsigned *total)
+static int count_children(const elib_drv_dt_node_t *nodes, uint32_t count,
+                          uint32_t depth, uint32_t *total)
 {
-    unsigned i;
+    uint32_t i;
 
     if (count > 0u && nodes == NULL) {
         return -ELIB_DRV_ERR_INVALID_PARAM;
@@ -16,7 +16,7 @@ static int count_children(const elib_drv_dt_node_t *nodes, unsigned count,
     }
 
     for (i = 0u; i < count; ++i) {
-        unsigned child_total = 0u;
+        uint32_t child_total = 0u;
 
         if (*total == UINT32_MAX) {
             return -ELIB_DRV_ERR_INVALID_PARAM;
@@ -39,9 +39,9 @@ static int count_children(const elib_drv_dt_node_t *nodes, unsigned count,
     return 0;
 }
 
-int elib_drv_tree_count(const elib_drv_dt_t *tree, unsigned *out_count)
+int elib_drv_tree_count(const elib_drv_dt_t *tree, uint32_t *out_count)
 {
-    unsigned total = 0u;
+    uint32_t total = 0u;
     int rc;
 
     if (tree == NULL || out_count == NULL) {
@@ -59,15 +59,15 @@ int elib_drv_tree_count(const elib_drv_dt_t *tree, unsigned *out_count)
     return 0;
 }
 
-int elib_drv_dt_node_count(const elib_drv_dt_t *tree, unsigned *out_count)
+int elib_drv_dt_node_count(const elib_drv_dt_t *tree, uint32_t *out_count)
 {
     return elib_drv_tree_count(tree, out_count);
 }
 
 static const elib_drv_dt_node_t *find_dt_children(
-    const elib_drv_dt_node_t *nodes, unsigned count, const char *name)
+    const elib_drv_dt_node_t *nodes, uint32_t count, const char *name)
 {
-    unsigned i;
+    uint32_t i;
 
     if (nodes == NULL || name == NULL) {
         return NULL;
@@ -100,7 +100,7 @@ const elib_drv_dt_node_t *elib_drv_tree_find_dt(const elib_drv_dt_t *tree,
 
 elib_drv_node_t *elib_drv_node_from_dt(const elib_drv_dt_node_t *dt)
 {
-    unsigned i;
+    uint32_t i;
 
     if (!elib_drv_g_manager.initialized || dt == NULL) {
         return NULL;
@@ -137,7 +137,7 @@ const char *elib_drv_of_controller(const elib_drv_dt_node_t *dt)
 }
 
 const elib_drv_dt_node_t *elib_drv_of_children(
-    const elib_drv_dt_node_t *dt, unsigned *child_count)
+    const elib_drv_dt_node_t *dt, uint32_t *child_count)
 {
     if (child_count != NULL) {
         *child_count = (dt != NULL) ? dt->child_count : 0u;

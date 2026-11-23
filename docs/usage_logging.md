@@ -17,7 +17,7 @@ elib_drv_set_log(printf, ELIB_DRV_LOG_NEWLINE_LF);
 ```
 
 ```c
-int elib_drv_set_log(elib_drv_log_fn fn, unsigned newline);
+int elib_drv_set_log(elib_drv_log_fn fn, uint32_t newline);
 ```
 
 - `fn == NULL`：关闭日志。
