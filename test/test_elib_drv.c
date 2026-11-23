@@ -255,6 +255,7 @@ static int g_mutex_destroy_calls;
 static int g_mutex_lock_calls;
 static int g_mutex_unlock_calls;
 static int g_mutex_lock_fail;
+static uint32_t g_mutex_last_timeout;
 
 static void *fake_mutex_create(const char *name)
 {
@@ -272,7 +273,7 @@ static void fake_mutex_destroy(void *mutex)
 static int fake_mutex_lock(void *mutex, uint32_t timeout_ms)
 {
     (void)mutex;
-    (void)timeout_ms;
+    g_mutex_last_timeout = timeout_ms;   /* recorded to prove pass-through */
     ++g_mutex_lock_calls;
     return g_mutex_lock_fail ? -1 : 0;
 }
@@ -297,6 +298,7 @@ static void reset_port(void)
     g_mutex_lock_calls = 0;
     g_mutex_unlock_calls = 0;
     g_mutex_lock_fail = 0;
+    g_mutex_last_timeout = 0xFFFFFFFFu;
 }
 
 /* ---- log capture ------------------------------------------------------- */
@@ -862,12 +864,27 @@ static void test_port_and_node_lock(void)
     CHECK(g_mutex_lock_calls > 0);
     CHECK_EQ(g_mutex_lock_calls, g_mutex_unlock_calls);
 
+    /* d0 has lock_timeout_ms = 0: the framework must pass it through VERBATIM
+     * and never rewrite it to ELIB_DRV_WAIT_FOREVER. */
+    CHECK_EQ(g_mutex_last_timeout, 0u);
+
     g_mutex_lock_calls = 0;
     g_mutex_unlock_calls = 0;
     CHECK_EQ(elib_drv_node_lock(d0, 5u), 0);
     CHECK_EQ(elib_drv_node_unlock(d0), 0);
     CHECK_EQ(g_mutex_lock_calls, 1);
     CHECK_EQ(g_mutex_unlock_calls, 1);
+    CHECK_EQ(g_mutex_last_timeout, 5u);
+
+    /* 0 stays 0 -- the port decides what 0 means */
+    CHECK_EQ(elib_drv_node_lock(d0, 0u), 0);
+    CHECK_EQ(g_mutex_last_timeout, 0u);
+    CHECK_EQ(elib_drv_node_unlock(d0), 0);
+
+    /* ELIB_DRV_WAIT_FOREVER is just a value handed to the port unchanged */
+    CHECK_EQ(elib_drv_node_lock(d0, ELIB_DRV_WAIT_FOREVER), 0);
+    CHECK_EQ(g_mutex_last_timeout, ELIB_DRV_WAIT_FOREVER);
+    CHECK_EQ(elib_drv_node_unlock(d0), 0);
 
     g_mutex_lock_fail = 1;
     CHECK_EQ(elib_drv_read(d0, 0u, buf, sizeof(buf)),

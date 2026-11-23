@@ -323,7 +323,9 @@ device 转发:
 
 ## 锁、并发与 controller 转发
 
-- 每个节点一把锁，超时取节点 `lock_timeout_ms`；0 表示 `WAIT_FOREVER`。
+- 每个节点一把锁，超时值 `lock_timeout_ms` **原样传给 port**，框架不改写；
+  0 表示阻塞还是非阻塞由 port 实现决定（FreeRTOS 下 0 ticks 即非阻塞），
+  `ELIB_DRV_WAIT_FOREVER` 只是可传给 port 的一个约定值。
 - 树节点 `lock_disabled = 1` 时该节点全程不建锁/不加锁/不放锁，`node_lock()`
   是空操作；这类节点可从中断访问，但**整条转发链**都必须 `lock_disabled`，
   否则会卡在上层锁上死锁，详见

@@ -8,13 +8,9 @@ static int node_valid(const elib_drv_node_t *node)
     return node != NULL && node->dt != NULL;
 }
 
-static uint32_t node_timeout(const elib_drv_node_t *node)
-{
-    uint32_t timeout = node->dt->lock_timeout_ms;
-
-    return (timeout == 0u) ? ELIB_DRV_WAIT_FOREVER : timeout;
-}
-
+/* The node's lock_timeout_ms is handed to the port VERBATIM: the framework
+ * never rewrites it. What 0 (or ELIB_DRV_WAIT_FOREVER) means is entirely the
+ * port's decision -- on FreeRTOS 0 ticks is non-blocking, not "forever". */
 static int lock_node(elib_drv_node_t *node)
 {
     int rc;
@@ -23,7 +19,7 @@ static int lock_node(elib_drv_node_t *node)
         return 0;                  /* lock_disabled or bare metal: never locked */
     }
 
-    rc = elib_drv_lock_helper(node->lock, node_timeout(node));
+    rc = elib_drv_lock_helper(node->lock, node->dt->lock_timeout_ms);
     if (rc != 0) {
         ELIB_DRV_LOG("elib_drv: E: %s lock timeout", node->dt->name);
     }
@@ -220,9 +216,7 @@ int elib_drv_node_lock(elib_drv_node_t *node, uint32_t timeout_ms)
     if (!node_valid(node)) {
         return -ELIB_DRV_ERR_INVALID_PARAM;
     }
-    if (timeout_ms == 0u) {
-        timeout_ms = ELIB_DRV_WAIT_FOREVER;
-    }
+    /* timeout_ms is passed through unchanged: the port defines its meaning */
     return elib_drv_lock_helper(node->lock, timeout_ms);
 }
 

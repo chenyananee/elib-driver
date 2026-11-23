@@ -19,9 +19,13 @@ typedef struct {
 - 四个回调必须同时提供；缺一个 init 返回 `-INVALID_PARAM`。
 - `mutex_lock` 成功返回 0，超时/失败返回负数；框架映射为
   `-ELIB_DRV_ERR_LOCK`。
+- **超时值原样透传**：`lock_timeout_ms` 与 `elib_drv_node_lock()` 的
+  `timeout_ms` 都直接交给 `mutex_lock`，框架不改写。0 是阻塞还是非阻塞、
+  `ELIB_DRV_WAIT_FOREVER` 是否等于"永远等待"，完全由 port 自己解释——
+  FreeRTOS 下 0 ticks 就是非阻塞。
 - 框架不分配锁对象；`mutex_create` 返回的指针由框架保存，deinit 时调用
   `mutex_destroy`。
-- 每个树节点创建一把锁，锁数量 = 节点数。
+- 除 `lock_disabled = 1` 的节点外，每个树节点创建一把锁。
 
 ## FreeRTOS
 

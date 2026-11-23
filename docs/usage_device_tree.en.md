@@ -51,7 +51,7 @@ typedef struct elib_drv_dt_node {
 | `ctx` | The only user pointer; hardware config/state lives here and the driver casts it |
 | `controller` | Optional controller node name; NULL means parent node (if any) |
 | `flags` | `ELIB_DRV_DEV_F_*`; currently `EXCLUSIVE` |
-| `lock_timeout_ms` | Node lock timeout; 0 means `ELIB_DRV_WAIT_FOREVER`; ignored when `lock_disabled` is set |
+| `lock_timeout_ms` | Node lock timeout, passed **verbatim** to `port->mutex_lock()`; the framework never rewrites it, so what 0 means is the port's decision (on FreeRTOS 0 ticks is non-blocking); ignored when `lock_disabled` is set |
 | `children` | Child array, may be NULL |
 | `child_count` | Child count; may be 0 when children is NULL |
 | `lock_disabled` | Nonzero = this node is never locked (no mutex_create, no lock/unlock, `node_lock/unlock` are no-ops), so it may be used from an ISR; affects this node only |

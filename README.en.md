@@ -342,8 +342,11 @@ result greater than `len` is mapped to `-ELIB_DRV_ERR_IO`.
 
 ## Locks, Concurrency and Controller Forwarding
 
-- One lock per node; timeout is `lock_timeout_ms`, where 0 means
-  `ELIB_DRV_WAIT_FOREVER`.
+- One lock per node; the timeout `lock_timeout_ms` is handed to the port
+  **verbatim** and the framework never rewrites it -- whether 0 blocks or not
+  is the port's decision (on FreeRTOS 0 ticks is non-blocking), and
+  `ELIB_DRV_WAIT_FOREVER` is just a conventional value you may pass to the
+  port.
 - A node with `lock_disabled = 1` never creates, takes or releases a lock and
   `node_lock()` is a no-op; such nodes may be used from an ISR, but the **whole
   forwarding chain** must be `lock_disabled`, otherwise the call deadlocks on an

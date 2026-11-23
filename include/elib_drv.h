@@ -39,9 +39,11 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "3.1.0"
+#define ELIB_DRV_VERSION "3.2.0"
 
-/* passed through to the port unchanged: wait for the mutex forever */
+/* A timeout VALUE the framework passes to the port verbatim. Whether it means
+ * "wait forever" is entirely up to the port implementation -- the framework
+ * never rewrites a timeout. */
 #define ELIB_DRV_WAIT_FOREVER  UINT32_MAX
 
 #define ELIB_DRV_ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -125,8 +127,10 @@ typedef struct {
  * state both live behind it; the driver casts it to its own type.
  * children: any node may have children; a node acting as a controller should
  * list its devices here. Depth is limited by ELIB_DRV_DT_MAX_DEPTH.
- * lock_timeout_ms: 0 = wait forever, >0 = milliseconds. Ignored when
- * lock_disabled is set.
+ * lock_timeout_ms: passed VERBATIM to port->mutex_lock() on every lock take;
+ * the framework never rewrites it, so what 0 (or ELIB_DRV_WAIT_FOREVER) means
+ * is the port's decision -- on FreeRTOS 0 ticks is non-blocking, not "forever".
+ * Ignored when lock_disabled is set.
  * lock_disabled: nonzero = this node is NEVER locked. init skips
  * mutex_create, every I/O call skips lock/unlock, node_lock()/node_unlock()
  * become no-ops returning 0, and deinit skips mutex_destroy. This is what
@@ -252,7 +256,8 @@ int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
 int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 
 /* Explicit node lock, for drivers that need to group several operations on a
- * controller. The same lock is taken by framework I/O. On a lock_disabled
+ * controller. The same lock is taken by framework I/O. timeout_ms is passed to
+ * the port unchanged (0 is NOT rewritten to WAIT_FOREVER). On a lock_disabled
  * node (or with a NULL port) this is a no-op that returns 0. */
 int elib_drv_node_lock(elib_drv_node_t *node, uint32_t timeout_ms);
 int elib_drv_node_unlock(elib_drv_node_t *node);

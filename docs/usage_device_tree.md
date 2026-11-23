@@ -48,7 +48,7 @@ typedef struct elib_drv_dt_node {
 | `ctx` | 唯一用户指针；硬件配置/状态都放这里，驱动自行强转 |
 | `controller` | 可选 controller 节点名；为 NULL 时若为子节点则用父节点 |
 | `flags` | `ELIB_DRV_DEV_F_*`；当前支持 `EXCLUSIVE` |
-| `lock_timeout_ms` | 节点锁超时；0 表示 `ELIB_DRV_WAIT_FOREVER`；`lock_disabled` 非 0 时无效 |
+| `lock_timeout_ms` | 节点锁超时，**原样传给 `port->mutex_lock()`**，框架不改写；0 的含义由 port 决定（FreeRTOS 下 0 ticks 为非阻塞）；`lock_disabled` 非 0 时无效 |
 | `children` | 子节点数组，可为 NULL |
 | `child_count` | 子节点数量；children 非 NULL 时可为 0 |
 | `lock_disabled` | 非 0 = 该节点全程不加锁（init 不建锁、I/O 不加不放、`node_lock/unlock` 为 no-op），供 ISR 访问；只作用于本节点 |

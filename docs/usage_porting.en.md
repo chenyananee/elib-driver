@@ -21,9 +21,14 @@ typedef struct {
   `-INVALID_PARAM`.
 - `mutex_lock` returns 0 on success and a negative value on timeout/failure;
   the framework maps it to `-ELIB_DRV_ERR_LOCK`.
+- **Timeouts are passed through verbatim**: both `lock_timeout_ms` and the
+  `timeout_ms` of `elib_drv_node_lock()` go straight to `mutex_lock` and the
+  framework never rewrites them. Whether 0 blocks, and whether
+  `ELIB_DRV_WAIT_FOREVER` means "wait forever", is entirely the port's
+  interpretation -- on FreeRTOS 0 ticks is non-blocking.
 - The framework does not allocate lock objects; the pointer returned by
   `mutex_create` is stored and passed to `mutex_destroy` during deinit.
-- One lock is created per tree node; lock count equals node count.
+- One lock is created per tree node except `lock_disabled` ones.
 
 ## FreeRTOS
 
