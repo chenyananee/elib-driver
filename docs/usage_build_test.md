@@ -67,8 +67,8 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
 
 覆盖：
 
-- device fops 内转发 `elib_drv_write(controller)` 与 controller 直连写共享
-  controller 节点锁，硬件访问不交错；
+- device fops 内转发 `elib_drv_write(controller, ext, ...)` 与 controller 直连写
+  共享 controller 节点锁，硬件访问不交错；
 - EXCLUSIVE 节点 8 个并发 open，仅 1 个成功。
 
 该文件依赖 `<pthread.h>`，不属于 ARM 默认构建；在无 pthread 的 Windows MSVC
@@ -84,6 +84,8 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
 - 树校验：重名、空名、controller 缺失/空/自引用、容量不足、坏 port
 - I/O：未 open 读写、open/close 引用计数、exclusive、缺失 fops、参数校验、
   返回值 > len
+- `ext` 透传：直接调用与 device 转发两种路径都验证 fops 收到原值，
+  `ELIB_DRV_EXT_DEFAULT == 0`
 - controller 转发：device 按名查 controller 并调用统一 I/O
 - 日志：LF/CRLF/NONE、跨 init/deinit 保留、非法行尾
 - port：锁创建/加锁/解锁计数、创建失败、锁失败

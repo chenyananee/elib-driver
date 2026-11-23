@@ -12,12 +12,14 @@
 - 统一节点：不再区分 controller/device 类型；有 children 的节点可作 controller，
   有 controller/父关系的节点是 device
 - 统一 fops：`init/deinit/open/close/read/write/ioctl` 一套表
-- 统一 I/O：`elib_drv_read/write/ioctl(node, ...)` 可作用于任意节点；
+- 统一 I/O：`elib_drv_read/write/ioctl(node, ext, ...)` 可作用于任意节点；
   device 驱动按 controller 名找到 controller 后直接调用同一套 API
+- `ext` 目标选择符：i2c 传设备地址、spi 传 CS 序号、485 传站号；目标随每次
+  调用传递，"选目标 + 传输"天然在一次持锁内完成，不会与其它调用者竞争
 - RTOS 无关：`elib_drv_port_t` 提供互斥量创建/销毁/加锁/解锁；`NULL` port 即裸机
 - 可选 printf 风格流程日志，锁外打印，支持整段裁剪和行尾配置
 
-当前版本：**2.0.0**（`ELIB_DRV_VERSION`）。
+当前版本：**3.0.0**（`ELIB_DRV_VERSION`）。
 
 ## 特性
 
@@ -30,11 +32,15 @@
 - **fops 幂等**：`init/deinit` 可能在 deinit→init 循环中再次调用；用户实现需可重复
 - **统一 I/O**：`open/close` 仅调用可选 `fops->open/close` 并维护引用计数/独占；
   `read/write/ioctl` 在节点初始化后即可用，不强制先 open
+- **`ext` 目标选择符**：`read/write(node, ext, buf, len)` 的 `ext` 原样透传给 fops，
+  框架不解释、不校验、不记日志；i2c = 设备地址，spi = CS 序号，RS-485 = 站号，
+  无目标的总线传 `ELIB_DRV_EXT_DEFAULT`（0）
 - **controller 直连**：UART、裸 ADC、GPIO 等直接对 controller 节点调
-  `elib_drv_read/write/ioctl`
+  `elib_drv_read/write/ioctl(node, ext, ...)`
 - **device 转发**：device fops 内用
   `elib_drv_node_find(elib_drv_node_controller_name(node))` 找到 controller，
-  再调同一套 I/O；框架负责 controller 节点锁
+  再调同一套 I/O；框架负责 controller 节点锁。device 把自己的 `cfg->addr`
+  作为 `ext` 传下去，目标随调用走，不存在跨调用的选目标竞态
 - **of 风格查询**：`elib_drv_of_find/of_config/of_name/of_controller/of_children`
 - **离线检查脚本**：`scripts/dt_check.py` 把零散 children 数组展开成树状结构，
   检查重名、controller 引用、深度和句柄容量，无需编译
@@ -60,29 +66,35 @@ static int uart_init(elib_drv_node_t *node)
     return uart_hw_init(cfg->base, cfg->baud);
 }
 
-static int uart_read(elib_drv_node_t *node, void *buf, size_t len)
+static int uart_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                     size_t len)
 {
     (void)node;
+    (void)ext;                  /* UART 无目标选择 */
     return uart_hw_read(buf, len);
 }
 
-static int uart_write(elib_drv_node_t *node, const void *buf, size_t len)
+static int uart_write(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                      size_t len)
 {
     (void)node;
+    (void)ext;
     return uart_hw_write(buf, len);
 }
 
-static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
+static int sensor_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                       size_t len)
 {
     sensor_cfg_t *cfg = (sensor_cfg_t *)elib_drv_node_ctx(node);
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
 
-    (void)cfg;                 /* 地址/寄存器选择由 controller 驱动约定 */
+    (void)ext;                  /* 目标地址由本设备硬件配置决定 */
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-    return elib_drv_read(ctrl, buf, len);
+    /* ext = i2c 设备地址 / spi CS / 485 站号，随本次调用一起传给 controller */
+    return elib_drv_read(ctrl, cfg->addr, buf, len);
 }
 
 static const elib_drv_fops_t uart_fops = {
@@ -135,12 +147,12 @@ int app_boot(void)
     /* controller 直连 */
     uart = elib_drv_node_find("uart0");
     (void)elib_drv_open(uart, 0u);
-    (void)elib_drv_write(uart, "boot\r\n", 6u);
+    (void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "boot\r\n", 6u);
     (void)elib_drv_close(uart);
 
     /* device：内部找 controller 并转发 */
     sensor = elib_drv_node_find("rhsensor");
-    (void)elib_drv_read(sensor, buf, sizeof buf);
+    (void)elib_drv_read(sensor, ELIB_DRV_EXT_DEFAULT, buf, sizeof buf);
 
     (void)elib_drv_deinit();
     return 0;
@@ -260,7 +272,7 @@ elib_drv_init_tree()
   → 失败按 init_order 逆序回滚
 
 用户/device I/O:
-  elib_drv_read/write/ioctl(node)
+  elib_drv_read/write/ioctl(node, ext, ...)
     → 取节点锁
     → 分发 node->dt->fops
     → 放锁
@@ -269,7 +281,7 @@ device 转发:
   device fops 内
     → elib_drv_node_controller_name(node)
     → elib_drv_node_find(name)
-    → elib_drv_read/write/ioctl(controller_node)
+    → elib_drv_read/write/ioctl(controller_node, ext, ...)
       → 取 controller 节点锁，分发 controller fops
 ```
 
@@ -283,7 +295,7 @@ device 转发:
 | `elib_drv_node_find(name)` | 按节点名取运行时句柄 |
 | `elib_drv_node_foreach(fn, arg)` | 遍历所有节点 |
 | `elib_drv_open/close(node, ...)` | 可选 open/close，引用计数 + 独占 |
-| `elib_drv_read/write/ioctl(node, ...)` | 统一节点 I/O |
+| `elib_drv_read/write/ioctl(node, ext, ...)` | 统一节点 I/O；`ext` 为目标选择符 |
 | `elib_drv_node_lock/unlock` | 驱动组合多次 controller 操作时显式加锁 |
 | `elib_drv_node_name/ctx/controller/...` | 句柄访问器 |
 | `elib_drv_of_find/config/name/controller/children` | 设备树常查 API |

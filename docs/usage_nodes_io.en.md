@@ -14,8 +14,9 @@ typedef struct {
     int (*deinit)(elib_drv_node_t *node);
     int (*open)(elib_drv_node_t *node, uint32_t flags);
     int (*close)(elib_drv_node_t *node);
-    int (*read)(elib_drv_node_t *node, void *buf, size_t len);
-    int (*write)(elib_drv_node_t *node, const void *buf, size_t len);
+    int (*read)(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len);
+    int (*write)(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                 size_t len);
     int (*ioctl)(elib_drv_node_t *node, uint32_t cmd, void *arg);
 } elib_drv_fops_t;
 ```
@@ -46,8 +47,10 @@ retrieved with `elib_drv_node_ctx(node)`.
 ## read / write / ioctl
 
 ```c
-int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len);
-int elib_drv_write(elib_drv_node_t *node, const void *buf, size_t len);
+int elib_drv_read(elib_drv_node_t *node, uint32_t ext,
+                  void *buf, size_t len);
+int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
+                   const void *buf, size_t len);
 int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 ```
 
@@ -57,25 +60,46 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 - Missing fops return `-ELIB_DRV_ERR_NOT_SUPPORTED`.
 - `buf == NULL && len != 0` returns `-INVALID_PARAM`.
 
+## The ext Target Selector
+
+`ext` is a bus agnostic target selector passed to fops untouched:
+
+| Bus | Meaning of `ext` | Example |
+|-----|------------------|---------|
+| i2c | device address (7/8 bit) | `elib_drv_read(i2c, 0x50, buf, len)` |
+| spi | chip-select index | `elib_drv_write(spi, 1u, buf, len)` |
+| RS-485 | slave address | `elib_drv_read(bus, 3u, buf, len)` |
+| UART / bare ADC / GPIO | no target | `ELIB_DRV_EXT_DEFAULT` |
+
+- `#define ELIB_DRV_EXT_DEFAULT 0u` means "no target selection: use the
+  driver's default".
+- The framework does **not** validate, convert or log it (read/write are never
+  logged anyway); the driver decides what is legal.
+- The framework keeps **no target state between calls**: every call carries its
+  own `ext`, so "select target + transfer" always happens inside one lock hold
+  and is never interrupted by another caller (including application code
+  talking directly to the controller).
+- A driver that ignores `ext` simply writes `(void)ext;`.
+
 ## Device Forwarding to a Controller
 
 A device driver looks up its configured controller by name and calls the same
 I/O API:
 
 ```c
-static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
+static int sensor_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                       size_t len)
 {
     sensor_cfg_t *cfg = (sensor_cfg_t *)elib_drv_node_ctx(node);
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
 
+    (void)ext;                  /* target comes from this device's cfg */
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-
-    /* Target/register selection is a controller convention; it can be done
-     * first with elib_drv_ioctl(ctrl, ..., cfg). */
-    return elib_drv_read(ctrl, buf, len);
+    /* pass our own address as ext to the controller */
+    return elib_drv_read(ctrl, cfg->addr, buf, len);
 }
 ```
 
@@ -84,10 +108,9 @@ static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
 - Ordering is `device lock -> controller lock`; the reverse is forbidden.
 - A device must not call SPI/I2C low-level functions directly; controller type
   details belong in controller fops.
-- If multiple devices on one controller need an atomic "select target +
-  transfer", the controller should expose a combined ioctl or make selection
-  and transfer indivisible inside its fops; the framework only guarantees a
-  single call holds the lock.
+- Because the target travels in `ext`, the controller driver needs no "current
+  device" state in its ctx, so several devices on one controller can run
+  concurrently without overwriting each other's target.
 
 ## Direct Controller Access
 
@@ -97,9 +120,14 @@ A UART, bare ADC, GPIO and similar nodes are driven directly:
 elib_drv_node_t *uart = elib_drv_node_find("uart0");
 
 (void)elib_drv_open(uart, 0u);
-(void)elib_drv_write(uart, "AT\r\n", 4u);
+(void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "AT\r\n", 4u);
 (void)elib_drv_close(uart);
 ```
+
+A UART has no target, so it passes `ELIB_DRV_EXT_DEFAULT`. Application code
+may also reach a controller that has devices mounted (for example
+`elib_drv_read(i2c, 0x68, buf, len)`); it shares the controller lock with
+device forwarding, and each side's `ext` never interferes with the other.
 
 This uses the same API and the same controller lock as device forwarding.
 
@@ -130,3 +158,4 @@ already holding the same node lock.
 | close of an unopened node | `-NOT_OPEN` |
 | read/write driver result > len | `-IO` |
 | node/controller lookup failure | `-NOT_FOUND` / `-INVALID_PARAM` at init |
+| illegal `ext` value | not validated by the framework; the driver returns its own error |

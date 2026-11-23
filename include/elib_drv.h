@@ -14,8 +14,11 @@
  *  - Unified I/O: open/close/read/write/ioctl address any node. A device
  *    driver obtains its controller with elib_drv_node_controller_name() and
  *    elib_drv_node_find(), then calls the same elib_drv_read/write/ioctl()
- *    on the controller node. Controller-specific target selection belongs to
- *    the controller driver.
+ *    on the controller node. read/write carry a bus agnostic `ext` selector
+ *    that the controller driver interprets as it likes: i2c device address,
+ *    spi chip-select index, RS-485 slave address, ... Because the target
+ *    travels with every call, "select target + transfer" happens inside one
+ *    lock hold and never races another caller.
  *  - Optional printf style flow log, called outside the framework locks.
  */
 #ifndef ELIB_DRV_H
@@ -28,7 +31,7 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "2.0.0"
+#define ELIB_DRV_VERSION "3.0.0"
 
 /* passed through to the port unchanged: wait for the mutex forever */
 #define ELIB_DRV_WAIT_FOREVER  UINT32_MAX
@@ -98,8 +101,10 @@ typedef struct {
     int (*deinit)(elib_drv_node_t *node);                 /* optional */
     int (*open)(elib_drv_node_t *node, uint32_t flags);   /* optional */
     int (*close)(elib_drv_node_t *node);                  /* optional */
-    int (*read)(elib_drv_node_t *node, void *buf, size_t len);
-    int (*write)(elib_drv_node_t *node, const void *buf, size_t len);
+    int (*read)(elib_drv_node_t *node, uint32_t ext,
+                void *buf, size_t len);                        /* optional */
+    int (*write)(elib_drv_node_t *node, uint32_t ext,
+                 const void *buf, size_t len);                 /* optional */
     int (*ioctl)(elib_drv_node_t *node, uint32_t cmd, void *arg);
 } elib_drv_fops_t;
 
@@ -162,6 +167,11 @@ typedef struct {
 #define ELIB_DRV_IOC(group, nr) \
     ((((uint32_t)(group) & 0xFFu) << 8) | ((uint32_t)(nr) & 0xFFu))
 
+/* ext value meaning "no target selection: use the driver's default". The
+ * framework never interprets ext -- it is passed through verbatim -- so a
+ * driver is free to treat 0 as a real address when that is meaningful. */
+#define ELIB_DRV_EXT_DEFAULT 0u
+
 /* ---- manager ----------------------------------------------------------- */
 
 /* Count all nodes of a tree. Can be called before init, for example to size
@@ -196,12 +206,22 @@ int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),
  * it directly. open/close are optional per node and only invoke fops->open/
  * fops->close plus the EXCLUSIVE flag handling.
  *
+ * `ext` is a bus agnostic target selector passed through to fops untouched:
+ * i2c uses it for the device address, spi for the chip-select index, RS-485
+ * for the slave address; a bus without targets passes ELIB_DRV_EXT_DEFAULT.
+ * The framework does not validate it, does not log it, and keeps no state
+ * between calls -- so a device driver forwards its own configured address
+ * down to the controller and "select target + transfer" is always a single
+ * lock hold, never racing another caller.
+ *
  * read/write require buf != NULL when len != 0; a driver result larger than
  * len is mapped to -IO. Missing fops hooks return -NOT_SUPPORTED. */
 int elib_drv_open(elib_drv_node_t *node, uint32_t flags);
 int elib_drv_close(elib_drv_node_t *node);
-int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len);
-int elib_drv_write(elib_drv_node_t *node, const void *buf, size_t len);
+int elib_drv_read(elib_drv_node_t *node, uint32_t ext,
+                  void *buf, size_t len);
+int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
+                   const void *buf, size_t len);
 int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 
 /* Explicit node lock, for drivers that need to group several operations on a

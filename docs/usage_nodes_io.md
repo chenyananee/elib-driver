@@ -14,8 +14,9 @@ typedef struct {
     int (*deinit)(elib_drv_node_t *node);
     int (*open)(elib_drv_node_t *node, uint32_t flags);
     int (*close)(elib_drv_node_t *node);
-    int (*read)(elib_drv_node_t *node, void *buf, size_t len);
-    int (*write)(elib_drv_node_t *node, const void *buf, size_t len);
+    int (*read)(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len);
+    int (*write)(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                 size_t len);
     int (*ioctl)(elib_drv_node_t *node, uint32_t cmd, void *arg);
 } elib_drv_fops_t;
 ```
@@ -44,8 +45,10 @@ typedef struct {
 ## read / write / ioctl
 
 ```c
-int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len);
-int elib_drv_write(elib_drv_node_t *node, const void *buf, size_t len);
+int elib_drv_read(elib_drv_node_t *node, uint32_t ext,
+                  void *buf, size_t len);
+int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
+                   const void *buf, size_t len);
 int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 ```
 
@@ -55,24 +58,41 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg);
 - fops 缺失返回 `-ELIB_DRV_ERR_NOT_SUPPORTED`。
 - read/write 的 `buf == NULL && len != 0` 返回 `-INVALID_PARAM`。
 
+## ext 目标选择符
+
+`ext` 是**总线无关**的目标选择符，框架原样透传给 fops：
+
+| 总线 | `ext` 含义 | 示例 |
+|------|-----------|------|
+| i2c | 设备地址（7/8 位） | `elib_drv_read(i2c, 0x50, buf, len)` |
+| spi | CS 序号 | `elib_drv_write(spi, 1u, buf, len)` |
+| RS-485 | 从站地址 | `elib_drv_read(bus, 3u, buf, len)` |
+| UART / 裸 ADC / GPIO | 无目标 | `ELIB_DRV_EXT_DEFAULT` |
+
+- `#define ELIB_DRV_EXT_DEFAULT 0u`，约定为"不选目标/使用驱动默认目标"。
+- 框架**不校验、不转换、不记日志**（read/write 本就不打印），合法性由驱动判断。
+- 框架**不保留跨调用的目标状态**：每次调用都自带 `ext`，因此"选目标 + 传输"
+  天然在一次持锁内完成，不会被其它调用者（含应用层直连 controller）插队。
+- 驱动若完全不用 `ext`，形参上 `(void)ext;` 即可。
+
 ## device 转发到 controller
 
 device 驱动按配置的 controller 名找到 controller，再调用同一套 I/O：
 
 ```c
-static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
+static int sensor_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                       size_t len)
 {
     sensor_cfg_t *cfg = (sensor_cfg_t *)elib_drv_node_ctx(node);
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
 
+    (void)ext;                  /* 目标由本设备硬件配置决定 */
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-
-    /* 具体目标/寄存器选择由 controller 驱动约定，可在之前调
-     * elib_drv_ioctl(ctrl, ..., cfg) 完成。 */
-    return elib_drv_read(ctrl, buf, len);
+    /* 把自己的地址作为 ext 传给 controller */
+    return elib_drv_read(ctrl, cfg->addr, buf, len);
 }
 ```
 
@@ -81,9 +101,8 @@ static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
 - 顺序是 `device 锁 → controller 锁`，禁止反向。
 - device 不应直接调用 SPI/I2C 底层函数；controller 类型细节由 controller
   fops 负责。
-- 如果同一 controller 下多个设备并发且需要“选目标 + 传输”原子完成，
-  controller 应提供一个合并的 ioctl，或在 controller fops 内自行保证目标
-  切换与传输不可分割；框架只保证单次调用持锁。
+- 目标随 `ext` 一起传递，controller 驱动无需在 ctx 里保存"当前设备"，
+  多设备并发访问同一 controller 不会互相改错目标。
 
 ## controller 直连
 
@@ -93,9 +112,13 @@ UART、裸 ADC、GPIO 等直接操作 controller 节点：
 elib_drv_node_t *uart = elib_drv_node_find("uart0");
 
 (void)elib_drv_open(uart, 0u);
-(void)elib_drv_write(uart, "AT\r\n", 4u);
+(void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "AT\r\n", 4u);
 (void)elib_drv_close(uart);
 ```
+
+UART 无目标选择，传 `ELIB_DRV_EXT_DEFAULT`。应用层也可以直接访问挂了设备的
+controller（例如 `elib_drv_read(i2c, 0x68, buf, len)`），与 device 转发共用
+同一把 controller 锁，且各自的 `ext` 互不干扰。
 
 与 device 转发共用同一套 API 和同一把 controller 锁。
 
@@ -125,3 +148,4 @@ if (elib_drv_node_lock(ctrl, 100u) != 0) {
 | close 未打开节点 | `-NOT_OPEN` |
 | read/write 驱动返回值 > len | `-IO` |
 | 节点名/controller 查找失败 | `-NOT_FOUND` / 初始化为 `-INVALID_PARAM` |
+| `ext` 取值非法 | 框架不校验，由驱动自行判定并返回其错误 |

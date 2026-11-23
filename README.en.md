@@ -14,14 +14,18 @@ I/O and direct controller access share one `open/close/read/write/ioctl` API.
 - Unified nodes: no controller/device type split. A node with children can act
   as a controller; a node with a controller/parent relation is a device.
 - Unified fops: one `init/deinit/open/close/read/write/ioctl` table.
-- Unified I/O: `elib_drv_read/write/ioctl(node, ...)` works on any node. A
+- Unified I/O: `elib_drv_read/write/ioctl(node, ext, ...)` works on any node. A
   device driver looks up its controller by name and calls the same API.
+- `ext` target selector: i2c sends the device address, spi the chip-select
+  index, RS-485 the slave address; the target travels with every call, so
+  "select target + transfer" is always one lock hold and never races another
+  caller.
 - RTOS agnostic: `elib_drv_port_t` provides mutex create/destroy/lock/unlock;
   `NULL` port means bare metal.
 - Optional printf-style flow log, printed outside locks, with line-ending
   selection and full compile-time removal.
 
-Current version: **2.0.0** (`ELIB_DRV_VERSION`).
+Current version: **3.0.0** (`ELIB_DRV_VERSION`).
 
 ## Features
 
@@ -38,11 +42,16 @@ Current version: **2.0.0** (`ELIB_DRV_VERSION`).
 - **Unified I/O**: `open/close` only call optional `fops->open/close` and maintain
   the reference count/exclusive flag. `read/write/ioctl` work after node init
   without requiring a prior open.
+- **`ext` target selector**: in `read/write(node, ext, buf, len)` the `ext` value
+  is passed to fops untouched -- the framework never interprets, validates or
+  logs it. i2c = device address, spi = CS index, RS-485 = slave address, and a
+  bus without targets passes `ELIB_DRV_EXT_DEFAULT` (0).
 - **Direct controller access**: UART, bare ADC, GPIO and similar nodes can call
-  `elib_drv_read/write/ioctl` on the controller node directly.
+  `elib_drv_read/write/ioctl(node, ext, ...)` on the controller node directly.
 - **Device forwarding**: a device fops uses
   `elib_drv_node_find(elib_drv_node_controller_name(node))` and then calls the
-  same I/O API; the framework holds the controller node lock.
+  same I/O API; the framework holds the controller node lock. The device sends
+  its own `cfg->addr` as `ext`, so there is no cross-call target state to race.
 - **of-style queries**: `elib_drv_of_find/of_config/of_name/of_controller/
   of_children`.
 - **Offline checker**: `scripts/dt_check.py` expands scattered children arrays
@@ -70,29 +79,35 @@ static int uart_init(elib_drv_node_t *node)
     return uart_hw_init(cfg->base, cfg->baud);
 }
 
-static int uart_read(elib_drv_node_t *node, void *buf, size_t len)
+static int uart_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                     size_t len)
 {
     (void)node;
+    (void)ext;                  /* UART has no target selection */
     return uart_hw_read(buf, len);
 }
 
-static int uart_write(elib_drv_node_t *node, const void *buf, size_t len)
+static int uart_write(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                      size_t len)
 {
     (void)node;
+    (void)ext;
     return uart_hw_write(buf, len);
 }
 
-static int sensor_read(elib_drv_node_t *node, void *buf, size_t len)
+static int sensor_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                       size_t len)
 {
     sensor_cfg_t *cfg = (sensor_cfg_t *)elib_drv_node_ctx(node);
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
 
-    (void)cfg;                 /* target/register selection is controller specific */
+    (void)ext;                  /* target address comes from this device's cfg */
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-    return elib_drv_read(ctrl, buf, len);
+    /* ext = i2c device address / spi CS / RS-485 slave, sent with this call */
+    return elib_drv_read(ctrl, cfg->addr, buf, len);
 }
 
 static const elib_drv_fops_t uart_fops = {
@@ -145,12 +160,12 @@ int app_boot(void)
     /* direct controller access */
     uart = elib_drv_node_find("uart0");
     (void)elib_drv_open(uart, 0u);
-    (void)elib_drv_write(uart, "boot\r\n", 6u);
+    (void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "boot\r\n", 6u);
     (void)elib_drv_close(uart);
 
     /* device: looks up its controller and forwards */
     sensor = elib_drv_node_find("rhsensor");
-    (void)elib_drv_read(sensor, buf, sizeof buf);
+    (void)elib_drv_read(sensor, ELIB_DRV_EXT_DEFAULT, buf, sizeof buf);
 
     (void)elib_drv_deinit();
     return 0;
@@ -272,7 +287,7 @@ elib_drv_init_tree()
   -> on failure roll back in reverse init_order
 
 user/device I/O:
-  elib_drv_read/write/ioctl(node)
+  elib_drv_read/write/ioctl(node, ext, ...)
     -> lock the node
     -> dispatch node->dt->fops
     -> unlock
@@ -281,7 +296,7 @@ device forwarding:
   inside device fops
     -> elib_drv_node_controller_name(node)
     -> elib_drv_node_find(name)
-    -> elib_drv_read/write/ioctl(controller_node)
+    -> elib_drv_read/write/ioctl(controller_node, ext, ...)
       -> lock the controller node, dispatch controller fops
 ```
 
@@ -295,7 +310,7 @@ device forwarding:
 | `elib_drv_node_find(name)` | Find the runtime handle by node name |
 | `elib_drv_node_foreach(fn, arg)` | Walk every node |
 | `elib_drv_open/close(node, ...)` | Optional open/close with refcount and exclusive flag |
-| `elib_drv_read/write/ioctl(node, ...)` | Unified node I/O |
+| `elib_drv_read/write/ioctl(node, ext, ...)` | Unified node I/O; `ext` is the target selector |
 | `elib_drv_node_lock/unlock` | Explicit lock for grouping controller operations |
 | `elib_drv_node_name/ctx/controller/...` | Handle accessors |
 | `elib_drv_of_find/config/name/controller/children` | Device tree query API |

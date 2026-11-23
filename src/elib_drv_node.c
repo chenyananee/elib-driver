@@ -102,7 +102,7 @@ int elib_drv_close(elib_drv_node_t *node)
     return rc;
 }
 
-int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len)
+int elib_drv_read(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len)
 {
     const elib_drv_fops_t *fops;
     int rc;
@@ -128,7 +128,7 @@ int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len)
         return -ELIB_DRV_ERR_NOT_SUPPORTED;
     }
 
-    rc = fops->read(node, buf, len);
+    rc = fops->read(node, ext, buf, len);
     elib_drv_unlock_helper(node->lock);
 
     if (rc < 0) {
@@ -140,7 +140,8 @@ int elib_drv_read(elib_drv_node_t *node, void *buf, size_t len)
     return rc;
 }
 
-int elib_drv_write(elib_drv_node_t *node, const void *buf, size_t len)
+int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
+                   const void *buf, size_t len)
 {
     const elib_drv_fops_t *fops;
     int rc;
@@ -166,7 +167,7 @@ int elib_drv_write(elib_drv_node_t *node, const void *buf, size_t len)
         return -ELIB_DRV_ERR_NOT_SUPPORTED;
     }
 
-    rc = fops->write(node, buf, len);
+    rc = fops->write(node, ext, buf, len);
     elib_drv_unlock_helper(node->lock);
 
     if (rc < 0) {

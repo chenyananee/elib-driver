@@ -79,9 +79,11 @@ static void hw_touch(void)
     __atomic_store_n(&g_in_op, 0, __ATOMIC_SEQ_CST);
 }
 
-static int bus_write(elib_drv_node_t *node, const void *buf, size_t len)
+static int bus_write(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                     size_t len)
 {
     (void)node;
+    (void)ext;
     (void)buf;
     hw_touch();
     return (int)len;
@@ -97,7 +99,7 @@ static int mt_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg)
     if (bus == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-    return elib_drv_write(bus, "x", 1u);
+    return elib_drv_write(bus, ELIB_DRV_EXT_DEFAULT, "x", 1u);
 }
 
 static const elib_drv_fops_t g_bus_fops = {
@@ -147,7 +149,7 @@ static void *ctrl_writer(void *arg)
 
     (void)arg;
     for (i = 0; i < MT_CTRL_WRITES; i++) {
-        if (elib_drv_write(g_bus, "x", 1u) != 1) {
+        if (elib_drv_write(g_bus, ELIB_DRV_EXT_DEFAULT, "x", 1u) != 1) {
             __atomic_store_n(&g_errors, 1, __ATOMIC_SEQ_CST);
         }
     }

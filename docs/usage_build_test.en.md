@@ -69,8 +69,9 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
 
 Coverage:
 
-- Device fops forwarding `elib_drv_write(controller)` and direct controller
-  writes share the controller node lock, so hardware access never interleaves.
+- Device fops forwarding `elib_drv_write(controller, ext, ...)` and direct
+  controller writes share the controller node lock, so hardware access never
+  interleaves.
 - Eight concurrent opens of an EXCLUSIVE node: exactly one succeeds.
 
 The file depends on `<pthread.h>` and is not part of the ARM default build. On a
@@ -89,6 +90,8 @@ verification.
   insufficient capacity, bad port
 - I/O: read/write without open, open/close refcount, exclusive, missing fops,
   argument validation, result greater than len
+- `ext` passthrough: both the direct path and the device-forwarding path check
+  that fops receive the original value, plus `ELIB_DRV_EXT_DEFAULT == 0`
 - controller forwarding: a device looks up its controller by name and calls the
   same unified I/O
 - logging: LF/CRLF/NONE, persistence across init/deinit, invalid line ending

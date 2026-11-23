@@ -56,6 +56,7 @@ typedef struct {
     int deinit_order;
     uint32_t last_flags;
     uint32_t last_cmd;
+    uint32_t last_ext;
     void *last_arg;
     size_t last_len;
     unsigned char last_write[32];
@@ -117,12 +118,14 @@ static int fake_close(elib_drv_node_t *node)
     return 0;
 }
 
-static int fake_read(elib_drv_node_t *node, void *buf, size_t len)
+static int fake_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                     size_t len)
 {
     fake_ctx_t *ctx = (fake_ctx_t *)elib_drv_node_ctx(node);
 
     ++ctx->read_calls;
     ctx->last_len = len;
+    ctx->last_ext = ext;
     if (ctx->read_rc != 0) {
         return ctx->read_rc;
     }
@@ -132,12 +135,14 @@ static int fake_read(elib_drv_node_t *node, void *buf, size_t len)
     return (int)len;
 }
 
-static int fake_write(elib_drv_node_t *node, const void *buf, size_t len)
+static int fake_write(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                      size_t len)
 {
     fake_ctx_t *ctx = (fake_ctx_t *)elib_drv_node_ctx(node);
 
     ++ctx->write_calls;
     ctx->last_len = len;
+    ctx->last_ext = ext;
     if (ctx->write_rc != 0) {
         return ctx->write_rc;
     }
@@ -159,7 +164,8 @@ static int fake_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg)
     return ctx->ioctl_rc;
 }
 
-static int forward_read(elib_drv_node_t *node, void *buf, size_t len)
+static int forward_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                        size_t len)
 {
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
@@ -167,10 +173,11 @@ static int forward_read(elib_drv_node_t *node, void *buf, size_t len)
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-    return elib_drv_read(ctrl, buf, len);
+    return elib_drv_read(ctrl, ext, buf, len);
 }
 
-static int forward_write(elib_drv_node_t *node, const void *buf, size_t len)
+static int forward_write(elib_drv_node_t *node, uint32_t ext, const void *buf,
+                         size_t len)
 {
     elib_drv_node_t *ctrl =
         elib_drv_node_find(elib_drv_node_controller_name(node));
@@ -178,13 +185,36 @@ static int forward_write(elib_drv_node_t *node, const void *buf, size_t len)
     if (ctrl == NULL) {
         return -ELIB_DRV_ERR_NOT_FOUND;
     }
-    return elib_drv_write(ctrl, buf, len);
+    return elib_drv_write(ctrl, ext, buf, len);
 }
 
 static const elib_drv_fops_t g_full_fops = {
     fake_init, fake_deinit, fake_open, fake_close,
     fake_read, fake_write, fake_ioctl
 };
+
+/* A device whose target address comes from its own hardware config: it
+ * ignores the caller's ext and forwards cfg->addr to the controller. */
+typedef struct { uint32_t addr; } addr_cfg_t;
+
+static int addr_forward_read(elib_drv_node_t *node, uint32_t ext, void *buf,
+                             size_t len)
+{
+    addr_cfg_t *cfg = (addr_cfg_t *)elib_drv_node_ctx(node);
+    elib_drv_node_t *ctrl =
+        elib_drv_node_find(elib_drv_node_controller_name(node));
+
+    (void)ext;
+    if (ctrl == NULL) {
+        return -ELIB_DRV_ERR_NOT_FOUND;
+    }
+    return elib_drv_read(ctrl, cfg->addr, buf, len);
+}
+
+static const elib_drv_fops_t g_forward_addr_fops = {
+    NULL, NULL, NULL, NULL, addr_forward_read, NULL, NULL
+};
+
 static const elib_drv_fops_t g_forward_fops = {
     NULL, NULL, NULL, NULL, forward_read, forward_write, NULL
 };
@@ -586,12 +616,12 @@ static void test_io_without_open(void)
     CHECK(d0 != NULL);
 
     memset(buf, 0, sizeof(buf));
-    CHECK_EQ(elib_drv_read(d0, buf, sizeof(buf)), (int)sizeof(buf));
+    CHECK_EQ(elib_drv_read(d0, 0u, buf, sizeof(buf)), (int)sizeof(buf));
     CHECK_EQ(g_d0.read_calls, 1);
     CHECK_EQ(g_d0.last_len, sizeof(buf));
     CHECK_EQ(buf[0], 0x5A);
 
-    CHECK_EQ(elib_drv_write(d0, out, sizeof(out)), (int)sizeof(out));
+    CHECK_EQ(elib_drv_write(d0, 0u, out, sizeof(out)), (int)sizeof(out));
     CHECK_EQ(g_d0.write_calls, 1);
     CHECK_EQ(g_d0.last_len, sizeof(out));
     CHECK(memcmp(g_d0.last_write, out, sizeof(out)) == 0);
@@ -614,16 +644,16 @@ static void test_io_without_open(void)
     CHECK_EQ(elib_drv_node_open_count(d0), 0);
 
     g_d0.read_rc = 100;
-    CHECK_EQ(elib_drv_read(d0, buf, 1u), -ELIB_DRV_ERR_IO);
+    CHECK_EQ(elib_drv_read(d0, 0u, buf, 1u), -ELIB_DRV_ERR_IO);
     g_d0.read_rc = 0;
 
-    CHECK_EQ(elib_drv_read(NULL, buf, sizeof(buf)),
+    CHECK_EQ(elib_drv_read(NULL, 0u, buf, sizeof(buf)),
              -ELIB_DRV_ERR_INVALID_PARAM);
-    CHECK_EQ(elib_drv_read(d0, NULL, 1u),
+    CHECK_EQ(elib_drv_read(d0, 0u, NULL, 1u),
              -ELIB_DRV_ERR_INVALID_PARAM);
-    CHECK_EQ(elib_drv_write(d0, NULL, 1u),
+    CHECK_EQ(elib_drv_write(d0, 0u, NULL, 1u),
              -ELIB_DRV_ERR_INVALID_PARAM);
-    CHECK_EQ(elib_drv_read(d0, buf, (size_t)INT_MAX + 1u),
+    CHECK_EQ(elib_drv_read(d0, 0u, buf, (size_t)INT_MAX + 1u),
              -ELIB_DRV_ERR_INVALID_PARAM);
 
     CHECK_EQ(elib_drv_deinit(), 0);
@@ -646,7 +676,7 @@ static void test_exclusive_and_failure(void)
     CHECK(ex != NULL);
     CHECK_EQ(elib_drv_open(ex, 0), 0);
     CHECK_EQ(elib_drv_open(ex, 0), -ELIB_DRV_ERR_BUSY);
-    CHECK_EQ(elib_drv_read(ex, buf, sizeof(buf)), (int)sizeof(buf));
+    CHECK_EQ(elib_drv_read(ex, 0u, buf, sizeof(buf)), (int)sizeof(buf));
     CHECK_EQ(elib_drv_close(ex), 0);
     CHECK_EQ(elib_drv_open(ex, 0), 0);
 
@@ -684,8 +714,8 @@ static void test_missing_fops_and_empty_tree(void)
     CHECK_EQ(elib_drv_init_tree(NULL, &empty_tree, g_nodes, 8u), 0);
     none = elib_drv_node_find("none");
     CHECK(none != NULL);
-    CHECK_EQ(elib_drv_read(none, b, sizeof(b)), -ELIB_DRV_ERR_NOT_SUPPORTED);
-    CHECK_EQ(elib_drv_write(none, b, sizeof(b)), -ELIB_DRV_ERR_NOT_SUPPORTED);
+    CHECK_EQ(elib_drv_read(none, 0u, b, sizeof(b)), -ELIB_DRV_ERR_NOT_SUPPORTED);
+    CHECK_EQ(elib_drv_write(none, 0u, b, sizeof(b)), -ELIB_DRV_ERR_NOT_SUPPORTED);
     CHECK_EQ(elib_drv_ioctl(none, 0u, NULL), -ELIB_DRV_ERR_NOT_SUPPORTED);
     CHECK_EQ(elib_drv_open(none, 0), 0);
     CHECK_EQ(elib_drv_close(none), 0);
@@ -723,10 +753,10 @@ static void test_controller_forwarding(void)
     fdev = elib_drv_node_find("fdev");
     CHECK(fdev != NULL);
     CHECK(elib_drv_node_controller(fdev) == elib_drv_node_find("c2"));
-    CHECK_EQ(elib_drv_read(fdev, buf, sizeof(buf)), (int)sizeof(buf));
+    CHECK_EQ(elib_drv_read(fdev, 0u, buf, sizeof(buf)), (int)sizeof(buf));
     CHECK_EQ(c2_ctx.read_calls, 1);
     CHECK_EQ(fdev_ctx.read_calls, 0);
-    CHECK_EQ(elib_drv_write(fdev, out, sizeof(out)), (int)sizeof(out));
+    CHECK_EQ(elib_drv_write(fdev, 0u, out, sizeof(out)), (int)sizeof(out));
     CHECK_EQ(c2_ctx.write_calls, 1);
     CHECK_EQ(elib_drv_deinit(), 0);
 
@@ -739,10 +769,64 @@ static void test_controller_forwarding(void)
         ctx_reset(&fdev_ctx);
         CHECK_EQ(elib_drv_init_tree(NULL, &lonely_tree, g_nodes, 8u), 0);
         fdev = elib_drv_node_find("lonely");
-        CHECK_EQ(elib_drv_read(fdev, buf, sizeof(buf)),
+        CHECK_EQ(elib_drv_read(fdev, 0u, buf, sizeof(buf)),
                  -ELIB_DRV_ERR_NOT_FOUND);
         CHECK_EQ(elib_drv_deinit(), 0);
     }
+}
+
+static void test_ext_passthrough(void)
+{
+    static addr_cfg_t ext_dev_cfg;
+    static fake_ctx_t ext_ctrl_ctx;
+    static const elib_drv_dt_node_t ext_children[] = {
+        { "eeprom", &g_forward_addr_fops, &ext_dev_cfg, "i2cx", 0u, 0u,
+          NULL, 0u }
+    };
+    static const elib_drv_dt_node_t ext_roots[] = {
+        { "i2cx", &g_full_fops, &ext_ctrl_ctx, NULL, 0u, 0u,
+          ext_children, ELIB_DRV_ARRAY_SIZE(ext_children) }
+    };
+    static const elib_drv_dt_t ext_tree = {
+        ext_roots, ELIB_DRV_ARRAY_SIZE(ext_roots)
+    };
+    elib_drv_node_t *ctrl;
+    elib_drv_node_t *dev;
+    unsigned char buf[4];
+    unsigned char out[4] = { 1u, 2u, 3u, 4u };
+
+    CHECK_EQ(ELIB_DRV_EXT_DEFAULT, 0u);
+
+    ctx_reset(&ext_ctrl_ctx);
+    ext_dev_cfg.addr = 0x50u;
+    CHECK_EQ(elib_drv_init_tree(NULL, &ext_tree, g_nodes, 8u), 0);
+
+    ctrl = elib_drv_node_find("i2cx");
+    dev = elib_drv_node_find("eeprom");
+    CHECK(ctrl != NULL && dev != NULL);
+
+    /* direct controller I/O: ext reaches the fops untouched */
+    CHECK_EQ(elib_drv_read(ctrl, 0xA5u, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(ext_ctrl_ctx.last_ext, 0xA5u);
+
+    CHECK_EQ(elib_drv_write(ctrl, 0x5Au, out, sizeof(out)),
+             (int)sizeof(out));
+    CHECK_EQ(ext_ctrl_ctx.last_ext, 0x5Au);
+
+    /* device forwards its own configured address as ext */
+    ext_ctrl_ctx.last_ext = 0u;
+    CHECK_EQ(elib_drv_read(dev, ELIB_DRV_EXT_DEFAULT, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(ext_ctrl_ctx.read_calls, 2);
+    CHECK_EQ(ext_ctrl_ctx.last_ext, 0x50u);
+
+    /* the device's incoming ext is ignored by its own driver */
+    CHECK_EQ(elib_drv_read(dev, 0xFFu, buf, sizeof(buf)),
+             (int)sizeof(buf));
+    CHECK_EQ(ext_ctrl_ctx.last_ext, 0x50u);
+
+    CHECK_EQ(elib_drv_deinit(), 0);
 }
 
 static void test_foreach_and_stop(void)
@@ -771,7 +855,7 @@ static void test_port_and_node_lock(void)
     CHECK_EQ(g_mutex_create_calls, 4);
 
     d0 = elib_drv_node_find("d0");
-    CHECK_EQ(elib_drv_read(d0, buf, sizeof(buf)), (int)sizeof(buf));
+    CHECK_EQ(elib_drv_read(d0, 0u, buf, sizeof(buf)), (int)sizeof(buf));
     CHECK(g_mutex_lock_calls > 0);
     CHECK_EQ(g_mutex_lock_calls, g_mutex_unlock_calls);
 
@@ -783,7 +867,7 @@ static void test_port_and_node_lock(void)
     CHECK_EQ(g_mutex_unlock_calls, 1);
 
     g_mutex_lock_fail = 1;
-    CHECK_EQ(elib_drv_read(d0, buf, sizeof(buf)),
+    CHECK_EQ(elib_drv_read(d0, 0u, buf, sizeof(buf)),
              -ELIB_DRV_ERR_LOCK);
     g_mutex_lock_fail = 0;
 
@@ -851,7 +935,7 @@ static void test_api_when_not_initialized(void)
     (void)elib_drv_deinit();
     CHECK(elib_drv_node_find("x") == NULL);
     CHECK(elib_drv_of_find("x") == NULL);
-    CHECK_EQ(elib_drv_read(NULL, b, sizeof(b)),
+    CHECK_EQ(elib_drv_read(NULL, 0u, b, sizeof(b)),
              -ELIB_DRV_ERR_NOT_INITIALIZED);
     CHECK_EQ(elib_drv_open(NULL, 0), -ELIB_DRV_ERR_NOT_INITIALIZED);
     CHECK_EQ(elib_drv_node_foreach(NULL, NULL),
@@ -871,6 +955,7 @@ int main(void)
     RUN_TEST(test_exclusive_and_failure);
     RUN_TEST(test_missing_fops_and_empty_tree);
     RUN_TEST(test_controller_forwarding);
+    RUN_TEST(test_ext_passthrough);
     RUN_TEST(test_foreach_and_stop);
     RUN_TEST(test_port_and_node_lock);
     RUN_TEST(test_logging);
