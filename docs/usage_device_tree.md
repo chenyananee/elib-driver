@@ -28,35 +28,52 @@ root
 ## 节点字段
 
 ```c
-typedef struct elib_drv_dt_node {
-    const char    *name;
+typedef struct {
     const elib_drv_fops_t *fops;
     void          *ctx;
     const char    *controller;
     uint32_t       flags;
     uint32_t       lock_timeout_ms;
+    uint8_t        lock_disabled;
+} elib_drv_dt_options_t;
+
+typedef struct elib_drv_dt_node {
+    const char    *name;
+    uint8_t        status;     /* ELIB_DRV_STATUS_*；0 = 启用 */
     const struct elib_drv_dt_node *children;
     uint32_t       child_count;
-    uint8_t        lock_disabled;
+    elib_drv_dt_options_t options;
 } elib_drv_dt_node_t;
 ```
 
 | 字段 | 说明 |
 |------|------|
 | `name` | 全局唯一，必填；find/controller 引用的键 |
-| `fops` | 统一 fops，可为 NULL |
-| `ctx` | 唯一用户指针；硬件配置/状态都放这里，驱动自行强转 |
-| `controller` | 可选 controller 节点名；为 NULL 时若为子节点则用父节点 |
-| `flags` | `ELIB_DRV_DEV_F_*`；当前支持 `EXCLUSIVE` |
-| `lock_timeout_ms` | 节点锁超时，**原样传给 `port->mutex_lock()`**，框架不改写；0 的含义由 port 决定（FreeRTOS 下 0 ticks 为非阻塞）；`lock_disabled` 非 0 时无效 |
+| `status` | `ELIB_DRV_STATUS_ENABLED`（0，默认）或 `ELIB_DRV_STATUS_DISABLED`；失能节点当作不存在，且整棵子树一起失能 |
 | `children` | 子节点数组，可为 NULL |
 | `child_count` | 子节点数量；children 非 NULL 时可为 0 |
-| `lock_disabled` | 非 0 = 该节点全程不加锁（init 不建锁、I/O 不加不放、`node_lock/unlock` 为 no-op），供 ISR 访问；只作用于本节点 |
+| `options.fops` | 统一 fops，可为 NULL |
+| `options.ctx` | 唯一用户指针；硬件配置/状态都放这里，驱动自行强转 |
+| `options.controller` | 可选 controller 节点名；为 NULL 时若为子节点则用父节点 |
+| `options.flags` | `ELIB_DRV_DEV_F_*`；当前支持 `EXCLUSIVE` |
+| `options.lock_timeout_ms` | 节点锁超时，**原样传给 `port->mutex_lock()`**，框架不改写；0 的含义由 port 决定（FreeRTOS 下 0 ticks 为非阻塞）；`lock_disabled` 非 0 时无效 |
+| `options.lock_disabled` | 非 0 = 该节点全程不加锁（init 不建锁、I/O 不加不放、`node_lock/unlock` 为 no-op），供 ISR 访问；只作用于本节点 |
+
+## status：失能节点
+
+`status = ELIB_DRV_STATUS_DISABLED` 的节点**当作不存在**：
+
+- 不计入 `elib_drv_dt_node_count()`，不占句柄，不初始化、不建锁；
+- `elib_drv_node_find()` / `elib_drv_of_find()` 返回 NULL，`node_foreach` 不访问；
+- **整棵子树一起失能**：失能一个 controller，挂在它下面的设备一并不参与；
+- 启用节点引用失能 controller → `init_tree` 返回 `-NOT_FOUND`。
+
+`status` 缺省为 0（启用），所以不写它不会误关节点。
 
 ## controller 解析
 
 1. `controller` 字符串非空：按名字查找节点，找不到返回 `-NOT_FOUND`；
-   指向自己返回 `-INVALID_PARAM`。
+   指向自己返回 `-INVALID_PARAM`；指向失能节点同样返回 `-NOT_FOUND`。
 2. `controller == NULL` 且节点是某个节点的子节点：使用父节点。
 3. 否则未绑定；device fops 内查找 controller 会得到 NULL。
 
@@ -101,7 +118,7 @@ elib_drv_deinit();
 free(nodes);
 ```
 
-- `node_capacity` 是句柄数组元素个数，必须 ≥ 树节点总数，否则 `-NO_SLOT`。
+- `node_capacity` 是句柄数组元素个数，必须 ≥ **启用节点数**，否则 `-NO_SLOT`。
 - 句柄数组必须从 init 前存活到 deinit 完成后。
 - `node_count` 只做结构/深度校验，不检查重名和 controller 引用。
 
@@ -109,27 +126,65 @@ free(nodes);
 
 ```c
 static const elib_drv_dt_node_t uart_children[] = {
-    { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0", .lock_timeout_ms = 0u,
-      /* 可从中断访问：此时整条链路（含 uart0）都要 lock_disabled */
-      .lock_disabled = 1u },
+    {
+        .name        = "rhsensor",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops            = &sensor_fops,
+            .ctx             = &sensor_cfg,
+            .controller      = "uart0",
+            /* 可从中断访问：此时整条链路（含 uart0）都要 lock_disabled */
+            .lock_disabled   = 1u,
+        },
+    },
 };
 
 static const elib_drv_dt_node_t i2c_children[] = {
-    { .name = "eeprom", .fops = &eeprom_fops, .ctx = &eeprom_cfg,
-      .controller = "i2c1", .flags = ELIB_DRV_DEV_F_EXCLUSIVE,
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "eeprom",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops            = &eeprom_fops,
+            .ctx             = &eeprom_cfg,
+            .controller      = "i2c1",
+            .flags           = ELIB_DRV_DEV_F_EXCLUSIVE,
+            .lock_timeout_ms = 100u,
+        },
+    },
+    {
+        .name        = "tmp102",
+        .status      = ELIB_DRV_STATUS_DISABLED,   /* 临时停用，不必删掉这段 */
+        .options     = {
+            .fops       = &tmp102_fops,
+            .ctx        = &tmp102_cfg,
+            .controller = "i2c1",
+        },
+    },
 };
 
 static const elib_drv_dt_node_t roots[] = {
-    { .name = "uart0", .fops = &uart_fops, .ctx = &uart0_cfg,
-      .children = uart_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
-      .lock_timeout_ms = 100u },
-    { .name = "i2c1", .fops = &i2c_fops, .ctx = &i2c1_cfg,
-      .children = i2c_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(i2c_children),
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "uart0",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = uart_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
+        .options     = {
+            .fops            = &uart_fops,
+            .ctx             = &uart0_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
+    {
+        .name        = "i2c1",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = i2c_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(i2c_children),
+        .options     = {
+            .fops            = &i2c_fops,
+            .ctx             = &i2c1_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
 };
 
 static const elib_drv_dt_t tree = {
@@ -148,8 +203,10 @@ const elib_drv_dt_node_t *children =
 ```
 
 - `elib_drv_of_find()` 需要 manager 已初始化；未初始化返回 NULL。
+- `of_find()` 跳过失能节点及其子树（失能名字返回 NULL）。
 - `of_config()` 返回节点 `ctx`，节点为 NULL 时返回 NULL。
 - `of_controller()` 返回节点里配置的 controller 字符串（不是解析后的父节点名）。
+- `of_children()` 返回**原始** children 数组与原始数量；遍历时需自行看 `status`。
 - 运行时解析后的 controller 用 `elib_drv_node_controller()` /
   `elib_drv_node_controller_name()` 获取。
 
@@ -167,14 +224,15 @@ python scripts/dt_check.py src/app_dt.c --root roots
 ```text
 roots
 +- uart0 fops=&uart_fops ctx=&uart0_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(uart_children)
-|  `- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=uart0 lock_timeout_ms=0u
+|  `- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=uart0
 `- i2c1 fops=&i2c_fops ctx=&i2c1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(i2c_children)
    +- eeprom fops=&eeprom_fops ctx=&eeprom_cfg controller=i2c1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=100u
    `- tmp102 fops=&tmp102_fops ctx=&tmp102_cfg controller=i2c1 lock_timeout_ms=50u
 ```
 
-输出只保留静态数组字段：`name`、`fops`、`ctx`、`controller`、`flags`、
-`lock_timeout_ms`、`child_count`，以及嵌套 `children`。JSON 是嵌套数组，
+输出只保留静态数组字段：`name`、`status`、`fops`、`ctx`、`controller`、`flags`、
+`lock_timeout_ms`、`child_count`，以及嵌套 `children`。失能节点在树里标
+`status=disabled`；`Suggested handle array` 按**启用节点数**给出。JSON 是嵌套数组，
 CSV 是同一组字段的行式输出。`Root arrays`、`Node count`、`Max depth`、建议
 句柄大小、错误和警告都写到 stderr，所以 `> report.json` 只得到树本身。
 

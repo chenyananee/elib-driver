@@ -90,6 +90,9 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
   `node_lock/unlock` 都不触碰互斥量、deinit 只销毁已创建的锁、
   混合链路中屏蔽锁设备自身 0 次加锁而加锁 controller 恰好 1 次、
   `port == NULL` 行为一致
+- `status` 失能：失能叶子不计数/不初始化/`node_find` 返回 NULL、失能 controller
+  连带整棵子树失能、整树失能等同空树、启用子节点引用失能 controller 返回
+  `-NOT_FOUND`、父节点 `node_child_count` 只数启用子节点
 - controller 转发：device 按名查 controller 并调用统一 I/O
 - 日志：LF/CRLF/NONE、跨 init/deinit 保留、非法行尾
 - port：锁创建/加锁/解锁计数、创建失败、锁失败

@@ -123,8 +123,16 @@ not apply.
 The fix is to mark the nodes you touch from an ISR with `lock_disabled = 1`:
 
 ```c
-{ .name = "log_uart", .fops = &log_fops, .ctx = &log_cfg,
-  .lock_timeout_ms = 100u, .lock_disabled = 1u },
+{
+    .name    = "log_uart",
+    .status  = ELIB_DRV_STATUS_ENABLED,
+    .options = {
+        .fops            = &log_fops,
+        .ctx             = &log_cfg,
+        .lock_timeout_ms = 100u,
+        .lock_disabled   = 1u,
+    },
+},
 ```
 
 Such a node never touches a lock at **any** stage:

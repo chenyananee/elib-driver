@@ -114,8 +114,16 @@ elib_drv_init_tree(NULL, &tree, nodes, node_capacity);
 解法是把需要在中断里访问的节点配成 `lock_disabled = 1`：
 
 ```c
-{ .name = "log_uart", .fops = &log_fops, .ctx = &log_cfg,
-  .lock_timeout_ms = 100u, .lock_disabled = 1u },
+{
+    .name    = "log_uart",
+    .status  = ELIB_DRV_STATUS_ENABLED,
+    .options = {
+        .fops            = &log_fops,
+        .ctx             = &log_cfg,
+        .lock_timeout_ms = 100u,
+        .lock_disabled   = 1u,
+    },
+},
 ```
 
 该节点在**所有阶段**都不碰锁：

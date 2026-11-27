@@ -28,13 +28,19 @@ I/O and direct controller access share one `open/close/read/write/ioctl` API.
 - Optional printf-style flow log, printed outside locks, with line-ending
   selection and full compile-time removal.
 
-Current version: **3.1.0** (`ELIB_DRV_VERSION`).
+Current version: **4.0.0** (`ELIB_DRV_VERSION`).
 
 ## Features
 
-- **The device tree is the only configuration source**: node `name`, `fops`,
-  `ctx`, `controller`, `flags`, lock timeout and children all live in the tree;
-  there is no descriptor/static/runtime registration table.
+- **The device tree is the only configuration source**: node `name`, `status`,
+  children and the `options` (`fops`, `ctx`, `controller`, `flags`, lock
+  timeout) all live in the tree; there is no descriptor/static/runtime
+  registration table.
+- **Nodes can be disabled**: a node with `status = ELIB_DRV_STATUS_DISABLED` is
+  treated as absent -- it is not counted, gets no handle, is never initialized,
+  `node_find()` returns NULL and `node_foreach()` skips it. Disabling a
+  controller disables its whole subtree. Take a node out temporarily without
+  deleting its configuration.
 - **Unique node names**: `elib_drv_node_find()`, `elib_drv_of_find()` and a
   device looking up its controller all use the node name.
 - **Automatic controller-first init**: `init_tree` recursively initializes the
@@ -122,15 +128,29 @@ static const elib_drv_fops_t sensor_fops = {
 
 /* ---- 3. device tree ---- */
 static const elib_drv_dt_node_t uart_children[] = {
-    { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0" },
+    {
+        .name        = "rhsensor",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops       = &sensor_fops,
+            .ctx        = &sensor_cfg,
+            .controller = "uart0",
+        },
+    },
 };
 
 static const elib_drv_dt_node_t roots[] = {
-    { .name = "uart0", .fops = &uart_fops, .ctx = &uart0_cfg,
-      .children = uart_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "uart0",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = uart_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
+        .options     = {
+            .fops            = &uart_fops,
+            .ctx             = &uart0_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
 };
 
 static const elib_drv_dt_t tree = {
@@ -213,7 +233,7 @@ roots
 +- uart0 fops=&uart_fops ctx=&uart0_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(uart_children)
 |  `- console fops=&console_fops ctx=&console_cfg controller=uart0 lock_timeout_ms=100u
 +- spi1 fops=&spi_fops ctx=&spi1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(spi_children)
-|  +- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=spi1 lock_timeout_ms=0u
+|  +- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=spi1
 |  `- flash fops=&flash_fops ctx=&flash_cfg controller=spi1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=50u
 `- i2c1 fops=&i2c_fops ctx=&i2c1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(i2c_children)
    +- eeprom fops=&eeprom_fops ctx=&eeprom_cfg controller=i2c1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=100u
@@ -227,6 +247,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
 [
   {
     "name": "i2c1",
+    "status": "enabled",
     "fops": "&i2c_fops",
     "ctx": "&i2c1_cfg",
     "controller": null,
@@ -237,6 +258,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
     "children": [
       {
         "name": "eeprom",
+        "status": "enabled",
         "fops": "&eeprom_fops",
         "ctx": "&eeprom_cfg",
         "controller": "i2c1",
@@ -248,6 +270,7 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
       },
       {
         "name": "tmp102",
+        "status": "enabled",
         "fops": "&tmp102_fops",
         "ctx": "&tmp102_cfg",
         "controller": "i2c1",
@@ -262,12 +285,13 @@ the `i2c1` fragment with two devices, `eeprom` and `tmp102`:
 ]
 ```
 
-The output contains only `name`, `fops`, `ctx`, `controller`, `flags`,
+The output contains only `name`, `status`, `fops`, `ctx`, `controller`, `flags`,
 `lock_timeout_ms`, `child_count`, `lock_disabled` and nested `children`. The
 summary, errors and warnings go to stderr, so `> report.json` leaves only the
 tree in the file. It checks duplicate names, missing controllers, controller
 cycles, undeclared children arrays, `child_count` mismatches, depth and handle
-capacity.
+capacity; a disabled node is marked `status=disabled` in the tree and the
+suggested handle array is sized by the **enabled** node count.
 
 ```bash
 # auto-select root arrays

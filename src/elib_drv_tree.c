@@ -18,6 +18,9 @@ static int count_children(const elib_drv_dt_node_t *nodes, uint32_t count,
     for (i = 0u; i < count; ++i) {
         uint32_t child_total = 0u;
 
+        if (nodes[i].status != ELIB_DRV_STATUS_ENABLED) {
+            continue;   /* disabled node: it and its whole subtree are absent */
+        }
         if (*total == UINT32_MAX) {
             return -ELIB_DRV_ERR_INVALID_PARAM;
         }
@@ -76,6 +79,9 @@ static const elib_drv_dt_node_t *find_dt_children(
     for (i = 0u; i < count; ++i) {
         const elib_drv_dt_node_t *found;
 
+        if (nodes[i].status != ELIB_DRV_STATUS_ENABLED) {
+            continue;   /* disabled subtree is not searchable */
+        }
         if (nodes[i].name != NULL && strcmp(nodes[i].name, name) == 0) {
             return &nodes[i];
         }
@@ -123,7 +129,7 @@ const elib_drv_dt_node_t *elib_drv_of_find(const char *name)
 
 const void *elib_drv_of_config(const elib_drv_dt_node_t *dt)
 {
-    return (dt != NULL) ? dt->ctx : NULL;
+    return (dt != NULL) ? dt->options.ctx : NULL;
 }
 
 const char *elib_drv_of_name(const elib_drv_dt_node_t *dt)
@@ -133,7 +139,7 @@ const char *elib_drv_of_name(const elib_drv_dt_node_t *dt)
 
 const char *elib_drv_of_controller(const elib_drv_dt_node_t *dt)
 {
-    return (dt != NULL) ? dt->controller : NULL;
+    return (dt != NULL) ? dt->options.controller : NULL;
 }
 
 const elib_drv_dt_node_t *elib_drv_of_children(

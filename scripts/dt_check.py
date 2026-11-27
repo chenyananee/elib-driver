@@ -33,17 +33,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-FIELD_ORDER = [
+NODE_FIELDS = [
     "name",
+    "status",
+    "children",
+    "child_count",
+    "options",
+]
+
+OPTION_FIELDS = [
     "fops",
     "ctx",
     "controller",
     "flags",
     "lock_timeout_ms",
-    "children",
-    "child_count",
     "lock_disabled",
 ]
+
+# Flattened view used by the rest of the script: the .options sub-fields are
+# merged into the node fields, so consumers keep reading one dict.
+FIELD_ORDER = ["name", "status", "children", "child_count"] + OPTION_FIELDS
 
 KNOWN_FLAGS = {
     "ELIB_DRV_DEV_F_EXCLUSIVE": 1,
@@ -87,6 +96,8 @@ class NodeInfo:
     source: str
     path: str = ""
     root_array: str = ""
+    status: str = "enabled"      # "enabled" or "disabled"
+    active: bool = True          # own status enabled AND no disabled ancestor
     raw_fields: dict[str, str] = field(default_factory=dict)
     child_nodes: list["NodeInfo"] = field(default_factory=list)
 
@@ -102,6 +113,11 @@ class TreeReport:
     @property
     def node_count(self) -> int:
         return len(self.nodes)
+
+    @property
+    def active_count(self) -> int:
+        """Nodes the runtime actually instantiates (disabled subtrees excluded)."""
+        return sum(1 for n in self.nodes if n.active)
 
     @property
     def max_depth(self) -> int:
@@ -319,11 +335,11 @@ def parseFlags(value: str) -> str:
     return f"{value} (0x{total:x})"
 
 
-def parse_entry(entry: str) -> dict[str, str]:
-    entry = entry.strip()
-    if not (entry.startswith("{") and entry.endswith("}")):
-        raise ValueError(f"initializer is not a braced node: {entry[:60]}")
-    body = entry[1:-1]
+def parse_fields(body: str, order: list[str]) -> dict[str, str]:
+    """Parse a braced initializer body into a name -> raw value dict.
+
+    Supports both designated (`.field = value`) and positional entries; the
+    positional order is `order`."""
     fields: dict[str, str] = {}
     positional = 0
     for part in split_top_level(body, ","):
@@ -337,14 +353,46 @@ def parse_entry(entry: str) -> dict[str, str]:
                 raise ValueError(f"duplicate .{name}")
             fields[name] = m.group(2).strip()
         else:
-            if positional >= len(FIELD_ORDER):
+            if positional >= len(order):
                 raise ValueError(f"too many positional fields: {part[:40]}")
-            fields[FIELD_ORDER[positional]] = part
+            fields[order[positional]] = part
             positional += 1
+    return fields
+
+
+def parse_entry(entry: str) -> dict[str, str]:
+    entry = entry.strip()
+    if not (entry.startswith("{") and entry.endswith("}")):
+        raise ValueError(f"initializer is not a braced node: {entry[:60]}")
+    outer = parse_fields(entry[1:-1], NODE_FIELDS)
+
+    fields: dict[str, str] = {}
+    for key in ("name", "status", "children", "child_count"):
+        if key in outer:
+            fields[key] = outer[key]
+
+    if "options" in outer:
+        options = outer["options"].strip()
+        if not (options.startswith("{") and options.endswith("}")):
+            raise ValueError(".options must be a braced initializer")
+        fields.update(parse_fields(options[1:-1], OPTION_FIELDS))
+
     unknown = [k for k in fields if k not in FIELD_ORDER]
     if unknown:
         raise ValueError(f"unknown field(s): {', '.join(unknown)}")
     return fields
+
+
+def status_value(fields: dict[str, str]) -> str:
+    raw = fields.get("status", "").strip()
+    if raw == "" or raw == "ELIB_DRV_STATUS_ENABLED":
+        return "enabled"
+    if raw == "ELIB_DRV_STATUS_DISABLED":
+        return "disabled"
+    parsed = parseInt(raw)
+    if parsed is None:
+        return "disabled"
+    return "enabled" if parsed == 0 else "disabled"
 
 
 def parse_array(name: str, body: str, source: str, base_line: int) -> ArrayDef:
@@ -488,6 +536,7 @@ def build_report(
         parent_info: NodeInfo | None,
         parent_path: str,
         root_array: str,
+        parent_active: bool,
     ) -> None:
         nonlocal order
         if array_name in active_arrays:
@@ -512,6 +561,9 @@ def build_report(
                     f"{raw.source}:{raw.line}: duplicate node name '{name}' "
                     f"(first at {by_name[name].source})"
                 )
+
+            status = status_value(raw.fields)
+            active = parent_active and status == "enabled"
 
             child_ref = array_ref(raw.fields)
             count = child_count_for(raw, arrays, report.errors, report.warnings)
@@ -546,6 +598,8 @@ def build_report(
                 source=f"{raw.source}:{raw.line}",
                 path=f"{parent_path}/{name}" if parent_path else name,
                 root_array=root_array,
+                status=status,
+                active=active,
                 raw_fields=dict(raw.fields),
             )
             order += 1
@@ -563,7 +617,8 @@ def build_report(
                         f"'{child_ref}' is not declared"
                     )
                 elif count > 0:
-                    walk(child_ref, name, depth + 1, info, info.path, root_array)
+                    walk(child_ref, name, depth + 1, info, info.path,
+                         root_array, active)
 
         active_arrays.remove(array_name)
 
@@ -571,27 +626,37 @@ def build_report(
         if root not in arrays:
             report.errors.append(f"root array '{root}' is not declared")
             continue
-        walk(root, "", 1, None, root, root)
+        walk(root, "", 1, None, root, root, True)
 
     if not report.nodes and not report.errors:
         report.errors.append("no nodes reachable from the selected roots")
 
-    # Explicit controller references must point to a reachable node.
+    # Explicit controller references of ACTIVE nodes must point to an active
+    # node: a disabled controller is absent at runtime.
     for node in report.nodes:
-        if node.controller_cfg == "-":
+        if not node.active or node.controller_cfg == "-":
             continue
-        if node.controller_cfg not in by_name:
+        if node.controller_cfg == node.name:
+            report.errors.append(
+                f"{node.source}: '{node.name}' references itself as controller"
+            )
+            continue
+        target = by_name.get(node.controller_cfg)
+        if target is None:
             report.errors.append(
                 f"{node.source}: '{node.name}' references missing controller "
                 f"'{node.controller_cfg}'"
             )
-        elif node.controller_cfg == node.name:
+        elif not target.active:
             report.errors.append(
-                f"{node.source}: '{node.name}' references itself as controller"
+                f"{node.source}: '{node.name}' references disabled controller "
+                f"'{node.controller_cfg}'"
             )
 
-    # Detect controller-chain cycles.
+    # Detect controller-chain cycles (active nodes only).
     for node in report.nodes:
+        if not node.active:
+            continue
         seen: set[str] = set()
         current = node
         while current.controller_resolved != "-":
@@ -606,9 +671,9 @@ def build_report(
                 break
             current = next_node
 
-    if capacity is not None and report.node_count > capacity:
+    if capacity is not None and report.active_count > capacity:
         report.errors.append(
-            f"node count {report.node_count} exceeds handle capacity {capacity}"
+            f"node count {report.active_count} exceeds handle capacity {capacity}"
         )
 
     return report
@@ -627,6 +692,7 @@ def csv_rows(report: TreeReport) -> list[list[str]]:
         ctrl = controller_value(n.raw_fields)
         rows.append([
             n.name,
+            n.status,
             raw_field(n, "fops") or "",
             raw_field(n, "ctx") or "",
             ctrl or "",
@@ -643,6 +709,8 @@ def render_tree_node(
 ) -> None:
     connector = "`- " if last else "+- "
     parts = [node.name]
+    if node.status == "disabled":
+        parts.append("status=disabled")
     fields = (
         ("fops", raw_field(node, "fops")),
         ("ctx", raw_field(node, "ctx")),
@@ -676,12 +744,13 @@ def print_tree(report: TreeReport) -> None:
 
 def print_diagnostics(report: TreeReport, capacity: int | None) -> None:
     print(f"Root arrays: {', '.join(report.roots)}", file=sys.stderr)
-    print(f"Node count: {report.node_count}", file=sys.stderr)
+    print(f"Node count: {report.node_count} ({report.active_count} active)",
+          file=sys.stderr)
     print(f"Max depth: {report.max_depth} (limit {MAX_DEPTH})", file=sys.stderr)
-    print(f"Suggested handle array: elib_drv_node_t nodes[{report.node_count}];",
+    print(f"Suggested handle array: elib_drv_node_t nodes[{report.active_count}];",
           file=sys.stderr)
     if capacity is not None:
-        print(f"Capacity check: {report.node_count} <= {capacity}",
+        print(f"Capacity check: {report.active_count} <= {capacity}",
               file=sys.stderr)
     if report.errors:
         print(f"Errors: {len(report.errors)}", file=sys.stderr)
@@ -696,7 +765,7 @@ def print_diagnostics(report: TreeReport, capacity: int | None) -> None:
 def print_csv(report: TreeReport) -> None:
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow([
-        "name", "fops", "ctx", "controller", "flags",
+        "name", "status", "fops", "ctx", "controller", "flags",
         "lock_timeout_ms", "child_count", "lock_disabled",
     ])
     writer.writerows(csv_rows(report))
@@ -705,6 +774,7 @@ def print_csv(report: TreeReport) -> None:
 def node_json(node: NodeInfo) -> dict[str, Any]:
     return {
         "name": node.name,
+        "status": node.status,
         "fops": raw_field(node, "fops"),
         "ctx": raw_field(node, "ctx"),
         "controller": controller_value(node.raw_fields),

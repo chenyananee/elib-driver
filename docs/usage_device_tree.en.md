@@ -31,35 +31,58 @@ root
 ## Node Fields
 
 ```c
-typedef struct elib_drv_dt_node {
-    const char    *name;
+typedef struct {
     const elib_drv_fops_t *fops;
     void          *ctx;
     const char    *controller;
     uint32_t       flags;
     uint32_t       lock_timeout_ms;
+    uint8_t        lock_disabled;
+} elib_drv_dt_options_t;
+
+typedef struct elib_drv_dt_node {
+    const char    *name;
+    uint8_t        status;     /* ELIB_DRV_STATUS_*; 0 = enabled */
     const struct elib_drv_dt_node *children;
     uint32_t       child_count;
-    uint8_t        lock_disabled;
+    elib_drv_dt_options_t options;
 } elib_drv_dt_node_t;
 ```
 
 | Field | Description |
 |-------|-------------|
 | `name` | Globally unique, required; key for find/controller references |
-| `fops` | Unified fops table, may be NULL |
-| `ctx` | The only user pointer; hardware config/state lives here and the driver casts it |
-| `controller` | Optional controller node name; NULL means parent node (if any) |
-| `flags` | `ELIB_DRV_DEV_F_*`; currently `EXCLUSIVE` |
-| `lock_timeout_ms` | Node lock timeout, passed **verbatim** to `port->mutex_lock()`; the framework never rewrites it, so what 0 means is the port's decision (on FreeRTOS 0 ticks is non-blocking); ignored when `lock_disabled` is set |
+| `status` | `ELIB_DRV_STATUS_ENABLED` (0, default) or `ELIB_DRV_STATUS_DISABLED`; a disabled node is treated as absent and its whole subtree is disabled too |
 | `children` | Child array, may be NULL |
 | `child_count` | Child count; may be 0 when children is NULL |
-| `lock_disabled` | Nonzero = this node is never locked (no mutex_create, no lock/unlock, `node_lock/unlock` are no-ops), so it may be used from an ISR; affects this node only |
+| `options.fops` | Unified fops table, may be NULL |
+| `options.ctx` | The only user pointer; hardware config/state lives here and the driver casts it |
+| `options.controller` | Optional controller node name; NULL means parent node (if any) |
+| `options.flags` | `ELIB_DRV_DEV_F_*`; currently `EXCLUSIVE` |
+| `options.lock_timeout_ms` | Node lock timeout, passed **verbatim** to `port->mutex_lock()`; the framework never rewrites it, so what 0 means is the port's decision (on FreeRTOS 0 ticks is non-blocking); ignored when `lock_disabled` is set |
+| `options.lock_disabled` | Nonzero = this node is never locked (no mutex_create, no lock/unlock, `node_lock/unlock` are no-ops), so it may be used from an ISR; affects this node only |
+
+## status: Disabled Nodes
+
+A node with `status = ELIB_DRV_STATUS_DISABLED` is **treated as absent**:
+
+- not counted by `elib_drv_dt_node_count()`, gets no handle, is never
+  initialized or locked;
+- `elib_drv_node_find()` / `elib_drv_of_find()` return NULL and `node_foreach`
+  skips it;
+- **the whole subtree is disabled too**: disabling a controller also disables
+  every device below it;
+- an enabled node that references a disabled controller makes `init_tree` return
+  `-NOT_FOUND`.
+
+`status` defaults to 0 (enabled), so omitting it never disables a node by
+accident.
 
 ## Controller Resolution
 
 1. Non-empty `controller`: look up the node by name; missing returns
-   `-NOT_FOUND`; pointing to itself returns `-INVALID_PARAM`.
+   `-NOT_FOUND`; pointing to itself returns `-INVALID_PARAM`; pointing to a
+   disabled node also returns `-NOT_FOUND`.
 2. `controller == NULL` and the node is a child: use the parent node.
 3. Otherwise unbound; a device looking up its controller gets NULL.
 
@@ -68,7 +91,8 @@ Names must be non-empty and globally unique; a duplicate returns
 
 ## Node Counting and Handle Array
 
-`elib_drv_dt_node_count()` counts all tree nodes and can be called before init:
+`elib_drv_dt_node_count()` counts all **enabled** tree nodes and can be called
+before init:
 
 ```c
 uint32_t n = 0u;
@@ -106,8 +130,8 @@ elib_drv_deinit();
 free(nodes);
 ```
 
-- `node_capacity` is the number of handle entries and must be >= the tree node
-  count, otherwise `-NO_SLOT`.
+- `node_capacity` is the number of handle entries and must be >= the number of
+  **enabled** nodes, otherwise `-NO_SLOT`.
 - The handle array must live from before init until after deinit.
 - `node_count` checks only structure/depth, not duplicate names or controller
   references.
@@ -116,27 +140,65 @@ free(nodes);
 
 ```c
 static const elib_drv_dt_node_t uart_children[] = {
-    { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0", .lock_timeout_ms = 0u,
-      /* usable from an ISR: the whole chain (uart0 too) must be lock_disabled */
-      .lock_disabled = 1u },
+    {
+        .name        = "rhsensor",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops            = &sensor_fops,
+            .ctx             = &sensor_cfg,
+            .controller      = "uart0",
+            /* usable from an ISR: the whole chain (uart0 too) must be lock_disabled */
+            .lock_disabled   = 1u,
+        },
+    },
 };
 
 static const elib_drv_dt_node_t i2c_children[] = {
-    { .name = "eeprom", .fops = &eeprom_fops, .ctx = &eeprom_cfg,
-      .controller = "i2c1", .flags = ELIB_DRV_DEV_F_EXCLUSIVE,
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "eeprom",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops            = &eeprom_fops,
+            .ctx             = &eeprom_cfg,
+            .controller      = "i2c1",
+            .flags           = ELIB_DRV_DEV_F_EXCLUSIVE,
+            .lock_timeout_ms = 100u,
+        },
+    },
+    {
+        .name        = "tmp102",
+        .status      = ELIB_DRV_STATUS_DISABLED,   /* turned off, not deleted */
+        .options     = {
+            .fops       = &tmp102_fops,
+            .ctx        = &tmp102_cfg,
+            .controller = "i2c1",
+        },
+    },
 };
 
 static const elib_drv_dt_node_t roots[] = {
-    { .name = "uart0", .fops = &uart_fops, .ctx = &uart0_cfg,
-      .children = uart_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
-      .lock_timeout_ms = 100u },
-    { .name = "i2c1", .fops = &i2c_fops, .ctx = &i2c1_cfg,
-      .children = i2c_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(i2c_children),
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "uart0",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = uart_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
+        .options     = {
+            .fops            = &uart_fops,
+            .ctx             = &uart0_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
+    {
+        .name        = "i2c1",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = i2c_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(i2c_children),
+        .options     = {
+            .fops            = &i2c_fops,
+            .ctx             = &i2c1_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
 };
 
 static const elib_drv_dt_t tree = {
@@ -156,9 +218,13 @@ const elib_drv_dt_node_t *children =
 
 - `elib_drv_of_find()` requires an initialized manager; it returns NULL before
   init.
+- `of_find()` skips disabled nodes and their subtrees (a disabled name returns
+  NULL).
 - `of_config()` returns the node `ctx`, or NULL for a NULL node.
 - `of_controller()` returns the configured controller string, not the resolved
   parent name.
+- `of_children()` returns the **raw** child array and raw count; the caller must
+  check `status` while walking it.
 - For the resolved controller use `elib_drv_node_controller()` /
   `elib_drv_node_controller_name()`.
 
@@ -176,17 +242,19 @@ Output:
 ```text
 roots
 +- uart0 fops=&uart_fops ctx=&uart0_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(uart_children)
-|  `- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=uart0 lock_timeout_ms=0u
+|  `- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=uart0
 `- i2c1 fops=&i2c_fops ctx=&i2c1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(i2c_children)
    +- eeprom fops=&eeprom_fops ctx=&eeprom_cfg controller=i2c1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=100u
    `- tmp102 fops=&tmp102_fops ctx=&tmp102_cfg controller=i2c1 lock_timeout_ms=50u
 ```
 
-The output contains only static array fields: `name`, `fops`, `ctx`,
+The output contains only static array fields: `name`, `status`, `fops`, `ctx`,
 `controller`, `flags`, `lock_timeout_ms`, `child_count`, plus nested
-`children`. JSON is a nested array; CSV writes the same fields in row form.
-`Root arrays`, `Node count`, `Max depth`, the suggested handle size, errors and
-warnings go to stderr, so `> report.json` contains only the tree.
+`children`. A disabled node is marked `status=disabled` in the tree and the
+suggested handle size uses the **enabled** node count. JSON is a nested array;
+CSV writes the same fields in row form. `Root arrays`, `Node count`,
+`Max depth`, the suggested handle size, errors and warnings go to stderr, so
+`> report.json` contains only the tree.
 
 Checks include:
 

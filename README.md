@@ -21,12 +21,16 @@
   可从中断调用；锁按节点独立，与加锁节点混用互不影响
 - 可选 printf 风格流程日志，锁外打印，支持整段裁剪和行尾配置
 
-当前版本：**3.1.0**（`ELIB_DRV_VERSION`）。
+当前版本：**4.0.0**（`ELIB_DRV_VERSION`）。
 
 ## 特性
 
-- **设备树是唯一配置来源**：节点的 `name`、`fops`、`ctx`、`controller`、
-  `flags`、锁超时、children 都在树中；没有 descriptor/static/runtime 注册表
+- **设备树是唯一配置来源**：节点的 `name`、`status`、children，以及 `options` 里的
+  `fops`、`ctx`、`controller`、`flags`、锁超时都在树中；没有 descriptor/static/runtime
+  注册表
+- **节点可失能**：`status = ELIB_DRV_STATUS_DISABLED` 的节点**当作不存在**——不计数、
+  不建句柄、不初始化、`node_find` 返回 NULL、`foreach` 不访问；失能 controller 会连带
+  失能整棵子树。想临时去掉一个节点时不必删掉整段配置
 - **节点名唯一**：`elib_drv_node_find()`、`elib_drv_of_find()`、device 找
   controller 都用节点名
 - **自动 controller-first 初始化**：`init_tree` 递归先初始化 controller，再初始化
@@ -108,15 +112,29 @@ static const elib_drv_fops_t sensor_fops = {
 
 /* ---- 3. 设备树 ---- */
 static const elib_drv_dt_node_t uart_children[] = {
-    { .name = "rhsensor", .fops = &sensor_fops, .ctx = &sensor_cfg,
-      .controller = "uart0" },
+    {
+        .name        = "rhsensor",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .options     = {
+            .fops       = &sensor_fops,
+            .ctx        = &sensor_cfg,
+            .controller = "uart0",
+        },
+    },
 };
 
 static const elib_drv_dt_node_t roots[] = {
-    { .name = "uart0", .fops = &uart_fops, .ctx = &uart0_cfg,
-      .children = uart_children,
-      .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
-      .lock_timeout_ms = 100u },
+    {
+        .name        = "uart0",
+        .status      = ELIB_DRV_STATUS_ENABLED,
+        .children    = uart_children,
+        .child_count = ELIB_DRV_ARRAY_SIZE(uart_children),
+        .options     = {
+            .fops            = &uart_fops,
+            .ctx             = &uart0_cfg,
+            .lock_timeout_ms = 100u,
+        },
+    },
 };
 
 static const elib_drv_dt_t tree = {
@@ -198,7 +216,7 @@ roots
 +- uart0 fops=&uart_fops ctx=&uart0_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(uart_children)
 |  `- console fops=&console_fops ctx=&console_cfg controller=uart0 lock_timeout_ms=100u
 +- spi1 fops=&spi_fops ctx=&spi1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(spi_children)
-|  +- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=spi1 lock_timeout_ms=0u
+|  +- rhsensor fops=&sensor_fops ctx=&sensor_cfg controller=spi1
 |  `- flash fops=&flash_fops ctx=&flash_cfg controller=spi1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=50u
 `- i2c1 fops=&i2c_fops ctx=&i2c1_cfg lock_timeout_ms=100u child_count=ELIB_DRV_ARRAY_SIZE(i2c_children)
    +- eeprom fops=&eeprom_fops ctx=&eeprom_cfg controller=i2c1 flags=ELIB_DRV_DEV_F_EXCLUSIVE lock_timeout_ms=100u
@@ -212,6 +230,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
 [
   {
     "name": "i2c1",
+    "status": "enabled",
     "fops": "&i2c_fops",
     "ctx": "&i2c1_cfg",
     "controller": null,
@@ -222,6 +241,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
     "children": [
       {
         "name": "eeprom",
+        "status": "enabled",
         "fops": "&eeprom_fops",
         "ctx": "&eeprom_cfg",
         "controller": "i2c1",
@@ -233,6 +253,7 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
       },
       {
         "name": "tmp102",
+        "status": "enabled",
         "fops": "&tmp102_fops",
         "ctx": "&tmp102_cfg",
         "controller": "i2c1",
@@ -247,11 +268,11 @@ JSON 使用嵌套 `children`，节点里只有设备树静态字段。下面是 
 ]
 ```
 
-输出只包含 `name`、`fops`、`ctx`、`controller`、`flags`、`lock_timeout_ms`、
-`child_count`、`lock_disabled` 和嵌套 `children`。诊断摘要、错误和警告写到
-stderr，因此 `> report.json` 得到的文件只有树本身。脚本检查重名、缺失
+输出只包含 `name`、`status`、`fops`、`ctx`、`controller`、`flags`、
+`lock_timeout_ms`、`child_count`、`lock_disabled` 和嵌套 `children`。诊断摘要、错误和
+警告写到 stderr，因此 `> report.json` 得到的文件只有树本身。脚本检查重名、缺失
 controller、controller 环、children 数组未声明、`child_count` 不一致、
-深度超限和句柄容量。
+深度超限和句柄容量；失能节点会在树里标 `status=disabled`，句柄容量按**启用节点数**建议。
 
 ```bash
 # 自动选择根数组

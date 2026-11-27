@@ -97,6 +97,11 @@ verification.
   only the locks that were created, a mixed chain gives the lock-free device
   zero lock calls while the locked controller takes exactly one, and
   `port == NULL` behaves the same
+- `status` disabling: a disabled leaf is not counted/initialized and
+  `node_find` returns NULL, a disabled controller disables its whole subtree,
+  an all-disabled tree behaves like an empty one, an enabled child referencing a
+  disabled controller returns `-NOT_FOUND`, and `node_child_count` counts only
+  enabled children
 - controller forwarding: a device looks up its controller by name and calls the
   same unified I/O
 - logging: LF/CRLF/NONE, persistence across init/deinit, invalid line ending

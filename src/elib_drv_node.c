@@ -19,7 +19,7 @@ static int lock_node(elib_drv_node_t *node)
         return 0;                  /* lock_disabled or bare metal: never locked */
     }
 
-    rc = elib_drv_lock_helper(node->lock, node->dt->lock_timeout_ms);
+    rc = elib_drv_lock_helper(node->lock, node->dt->options.lock_timeout_ms);
     if (rc != 0) {
         ELIB_DRV_LOG("elib_drv: E: %s lock timeout", node->dt->name);
     }
@@ -43,14 +43,14 @@ int elib_drv_open(elib_drv_node_t *node, uint32_t flags)
         return rc;
     }
 
-    if (((node->dt->flags & ELIB_DRV_DEV_F_EXCLUSIVE) != 0u) &&
+    if (((node->dt->options.flags & ELIB_DRV_DEV_F_EXCLUSIVE) != 0u) &&
         node->open_count != 0u) {
         elib_drv_unlock_helper(node->lock);
         ELIB_DRV_LOG("elib_drv: W: %s open busy", node->dt->name);
         return -ELIB_DRV_ERR_BUSY;
     }
 
-    fops = node->dt->fops;
+    fops = node->dt->options.fops;
     if (node->open_count == 0u) {
         rc = (fops != NULL && fops->open != NULL) ? fops->open(node, flags) : 0;
         if (rc < 0) {
@@ -89,7 +89,7 @@ int elib_drv_close(elib_drv_node_t *node)
     }
 
     --node->open_count;
-    fops = node->dt->fops;
+    fops = node->dt->options.fops;
     if (node->open_count == 0u && fops != NULL && fops->close != NULL) {
         rc = fops->close(node);
     }
@@ -123,7 +123,7 @@ int elib_drv_read(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len)
         return rc;
     }
 
-    fops = node->dt->fops;
+    fops = node->dt->options.fops;
     if (fops == NULL || fops->read == NULL) {
         elib_drv_unlock_helper(node->lock);
         return -ELIB_DRV_ERR_NOT_SUPPORTED;
@@ -162,7 +162,7 @@ int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
         return rc;
     }
 
-    fops = node->dt->fops;
+    fops = node->dt->options.fops;
     if (fops == NULL || fops->write == NULL) {
         elib_drv_unlock_helper(node->lock);
         return -ELIB_DRV_ERR_NOT_SUPPORTED;
@@ -197,7 +197,7 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg)
         return rc;
     }
 
-    fops = node->dt->fops;
+    fops = node->dt->options.fops;
     if (fops == NULL || fops->ioctl == NULL) {
         elib_drv_unlock_helper(node->lock);
         return -ELIB_DRV_ERR_NOT_SUPPORTED;
@@ -239,7 +239,7 @@ const char *elib_drv_node_name(const elib_drv_node_t *node)
 
 void *elib_drv_node_ctx(const elib_drv_node_t *node)
 {
-    return node_valid(node) ? node->dt->ctx : NULL;
+    return node_valid(node) ? node->dt->options.ctx : NULL;
 }
 
 elib_drv_node_t *elib_drv_node_controller(const elib_drv_node_t *node)

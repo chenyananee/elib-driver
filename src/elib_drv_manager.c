@@ -38,12 +38,27 @@ static void fill_handles(const elib_drv_dt_node_t *dt_nodes, uint32_t count,
     uint32_t i;
 
     for (i = 0u; i < count; ++i) {
-        elib_drv_node_t *handle = &out[*index];
+        elib_drv_node_t *handle;
+        uint32_t enabled_children = 0u;
+        uint32_t k;
 
+        if (dt_nodes[i].status != ELIB_DRV_STATUS_ENABLED) {
+            continue;   /* disabled node: it and its whole subtree are absent */
+        }
+        if (dt_nodes[i].children != NULL) {
+            for (k = 0u; k < dt_nodes[i].child_count; ++k) {
+                if (dt_nodes[i].children[k].status ==
+                    ELIB_DRV_STATUS_ENABLED) {
+                    ++enabled_children;
+                }
+            }
+        }
+
+        handle = &out[*index];
         handle->dt = &dt_nodes[i];
         handle->controller = parent;
         handle->lock = NULL;
-        handle->child_count = dt_nodes[i].child_count;
+        handle->child_count = enabled_children;
         handle->open_count = 0u;
         handle->init_order = 0u;
         handle->init_state = ELIB_DRV_NODE_INIT_NONE;
@@ -97,7 +112,7 @@ static int resolve_controllers(elib_drv_node_t *nodes, uint32_t count)
     uint32_t i;
 
     for (i = 0u; i < count; ++i) {
-        const char *name = nodes[i].dt->controller;
+        const char *name = nodes[i].dt->options.controller;
 
         if (name == NULL) {
             continue;
@@ -150,8 +165,8 @@ static int init_node(elib_drv_node_t *node, uint32_t depth)
         }
     }
 
-    if (node->dt->fops != NULL && node->dt->fops->init != NULL) {
-        rc = node->dt->fops->init(node);
+    if (node->dt->options.fops != NULL && node->dt->options.fops->init != NULL) {
+        rc = node->dt->options.fops->init(node);
         if (rc != 0) {
             node->init_state = ELIB_DRV_NODE_INIT_NONE;
             return rc;
@@ -202,9 +217,9 @@ static int rollback_init(elib_drv_manager_t *mgr, int error)
 
             if (node->init_order == order &&
                 node->init_state == ELIB_DRV_NODE_INIT_DONE) {
-                if (node->dt->fops != NULL &&
-                    node->dt->fops->deinit != NULL) {
-                    (void)node->dt->fops->deinit(node);
+                if (node->dt->options.fops != NULL &&
+                    node->dt->options.fops->deinit != NULL) {
+                    (void)node->dt->options.fops->deinit(node);
                 }
                 node->init_state = ELIB_DRV_NODE_INIT_NONE;
                 node->init_order = 0u;
@@ -272,7 +287,7 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
         if (port == NULL) {
             continue;
         }
-        if (nodes[i].dt->lock_disabled != 0u) {
+        if (nodes[i].dt->options.lock_disabled != 0u) {
             continue;              /* never locked: leave lock NULL */
         }
         nodes[i].lock = port->mutex_create(nodes[i].dt->name);
@@ -337,9 +352,9 @@ int elib_drv_deinit(void)
                 node->init_state == ELIB_DRV_NODE_INIT_DONE) {
                 int rc = 0;
 
-                if (node->dt->fops != NULL &&
-                    node->dt->fops->deinit != NULL) {
-                    rc = node->dt->fops->deinit(node);
+                if (node->dt->options.fops != NULL &&
+                    node->dt->options.fops->deinit != NULL) {
+                    rc = node->dt->options.fops->deinit(node);
                 }
                 if (rc != 0 && first_error == 0) {
                     first_error = rc;

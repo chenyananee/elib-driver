@@ -39,7 +39,7 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "3.2.0"
+#define ELIB_DRV_VERSION "4.0.0"
 
 /* A timeout VALUE the framework passes to the port verbatim. Whether it means
  * "wait forever" is entirely up to the port implementation -- the framework
@@ -120,33 +120,50 @@ typedef struct {
 
 /* ---- device tree (const data, normally in flash) -----------------------
  *
- * controller: optional controller node name. If NULL and the node is a child
- * of another node, that parent is the controller. A root node without a
- * controller name is unbound.
- * ctx: the only per-node user pointer. Hardware configuration and driver
- * state both live behind it; the driver casts it to its own type.
- * children: any node may have children; a node acting as a controller should
- * list its devices here. Depth is limited by ELIB_DRV_DT_MAX_DEPTH.
- * lock_timeout_ms: passed VERBATIM to port->mutex_lock() on every lock take;
- * the framework never rewrites it, so what 0 (or ELIB_DRV_WAIT_FOREVER) means
- * is the port's decision -- on FreeRTOS 0 ticks is non-blocking, not "forever".
- * Ignored when lock_disabled is set.
- * lock_disabled: nonzero = this node is NEVER locked. init skips
- * mutex_create, every I/O call skips lock/unlock, node_lock()/node_unlock()
- * become no-ops returning 0, and deinit skips mutex_destroy. This is what
- * makes a node usable from an ISR. It only affects this node: an ISR that
- * forwards to an upper node still needs that upper node to be lock_disabled
- * too, otherwise it deadlocks on the upper mutex. */
+ * Outer fields:
+ *  - name: globally unique, required; the key for find/controller references.
+ *  - status: ELIB_DRV_STATUS_ENABLED (0, the default) or
+ *    ELIB_DRV_STATUS_DISABLED. A disabled node is treated as if it did not
+ *    exist: it is not counted, gets no handle, is never initialized or locked,
+ *    node_find() returns NULL and node_foreach() skips it. Disabling a node
+ *    also disables its whole subtree.
+ *  - children/child_count: any node may have children; a node acting as a
+ *    controller should list its devices here. Depth is limited by
+ *    ELIB_DRV_DT_MAX_DEPTH.
+ *
+ * options:
+ *  - controller: optional controller node name. If NULL and the node is a
+ *    child of another node, that parent is the controller.
+ *  - ctx: the only per-node user pointer. Hardware configuration and driver
+ *    state both live behind it; the driver casts it to its own type.
+ *  - lock_timeout_ms: passed VERBATIM to port->mutex_lock() on every lock
+ *    take; the framework never rewrites it, so what 0 (or
+ *    ELIB_DRV_WAIT_FOREVER) means is the port's decision -- on FreeRTOS 0
+ *    ticks is non-blocking, not "forever". Ignored when lock_disabled is set.
+ *  - lock_disabled: nonzero = this node is NEVER locked. init skips
+ *    mutex_create, every I/O call skips lock/unlock, node_lock()/node_unlock()
+ *    become no-ops returning 0, and deinit skips mutex_destroy. This is what
+ *    makes a node usable from an ISR. It only affects this node: an ISR that
+ *    forwards to an upper node still needs that upper node to be lock_disabled
+ *    too, otherwise it deadlocks on the upper mutex. */
+#define ELIB_DRV_STATUS_ENABLED  0u
+#define ELIB_DRV_STATUS_DISABLED 1u
+
+typedef struct {
+    const elib_drv_fops_t *fops;      /* optional */
+    void          *ctx;               /* hardware config/state, driver casts */
+    const char    *controller;        /* optional controller node name */
+    uint32_t       flags;             /* ELIB_DRV_DEV_F_* */
+    uint32_t       lock_timeout_ms;   /* passed through to the port verbatim */
+    uint8_t        lock_disabled;     /* nonzero: never lock this node (ISR) */
+} elib_drv_dt_options_t;
+
 typedef struct elib_drv_dt_node {
-    const char    *name;          /* globally unique, required */
-    const elib_drv_fops_t *fops;  /* optional */
-    void          *ctx;           /* hardware config/state, driver casts */
-    const char    *controller;    /* optional controller node name */
-    uint32_t       flags;         /* ELIB_DRV_DEV_F_* */
-    uint32_t       lock_timeout_ms;
+    const char    *name;              /* globally unique, required */
+    uint8_t        status;            /* ELIB_DRV_STATUS_*; 0 = enabled */
     const struct elib_drv_dt_node *children;
     uint32_t       child_count;
-    uint8_t        lock_disabled; /* nonzero: never lock this node (ISR) */
+    elib_drv_dt_options_t options;
 } elib_drv_dt_node_t;
 
 typedef struct {
@@ -195,10 +212,11 @@ typedef struct {
 
 /* ---- manager ----------------------------------------------------------- */
 
-/* Count all nodes of a tree. Can be called before init, for example to size
- * the handle array. Returns 0 and sets *out_count on success. An empty tree
- * yields 0. Returns -INVALID_PARAM for NULL arguments, inconsistent
- * children pointers/counts, or a tree deeper than ELIB_DRV_DT_MAX_DEPTH. */
+/* Count all ENABLED nodes of a tree. Can be called before init, for example to
+ * size the handle array. Disabled nodes and their whole subtree are skipped.
+ * Returns 0 and sets *out_count on success. An empty (or all-disabled) tree
+ * yields 0. Returns -INVALID_PARAM for NULL arguments, inconsistent children
+ * pointers/counts, or a tree deeper than ELIB_DRV_DT_MAX_DEPTH. */
 int elib_drv_dt_node_count(const elib_drv_dt_t *tree, uint32_t *out_count);
 
 /* Initialize from the tree. nodes/node_capacity is the caller supplied handle
