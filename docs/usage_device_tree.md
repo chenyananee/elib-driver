@@ -209,6 +209,8 @@ const elib_drv_dt_node_t *children =
 - `of_children()` 返回**原始** children 数组与原始数量；遍历时需自行看 `status`。
 - 运行时解析后的 controller 用 `elib_drv_node_controller()` /
   `elib_drv_node_controller_name()` 获取。
+- 运行时的两种节点访问方式（缓存句柄 / 缓存设备 id）见
+  [usage_nodes_io](usage_nodes_io.md#句柄与设备-id)。
 
 ## 离线检查脚本
 

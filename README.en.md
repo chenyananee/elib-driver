@@ -28,7 +28,7 @@ I/O and direct controller access share one `open/close/read/write/ioctl` API.
 - Optional printf-style flow log, printed outside locks, with line-ending
   selection and full compile-time removal.
 
-Current version: **4.0.0** (`ELIB_DRV_VERSION`).
+Current version: **4.1.0** (`ELIB_DRV_VERSION`).
 
 ## Features
 
@@ -43,6 +43,17 @@ Current version: **4.0.0** (`ELIB_DRV_VERSION`).
   deleting its configuration.
 - **Unique node names**: `elib_drv_node_find()`, `elib_drv_of_find()` and a
   device looking up its controller all use the node name.
+- **Two equivalent node access paths**: `elib_drv_node_find(name)` returns the
+  runtime handle directly, or `elib_drv_node_id(name, &id)` resolves the name to
+  a **device id** (the handle array index) and `elib_drv_node_by_id(id)` returns
+  the same handle. Name lookup is linear, so resolve once at start-up or lazily
+  on first use -- cache the handle or the id in the hot path (see the lazy
+  example in
+  [docs/usage_nodes_io.en.md](docs/usage_nodes_io.en.md#handles-and-device-ids)).
+- **Uniform invalid values**: `NULL` for handles/pointers, `0` for counts and
+  `ELIB_DRV_NODE_ID_INVALID` (`UINT32_MAX`, the family's `-1` in unsigned form)
+  for device ids; every `elib_drv_node_id()` failure writes that value, so there
+  is no second, differently-valued sentinel.
 - **Automatic controller-first init**: `init_tree` recursively initializes the
   controller first and then the dependent node; a node gets exactly one
   `fops->init` per init run. Failures roll back in reverse order.
@@ -217,6 +228,44 @@ elib_drv_deinit();
 free(nodes);
 ```
 
+### Handle or device id
+
+After init the same node can be reached in two equivalent ways; pick one and
+cache it:
+
+```c
+/* Path A: cache the runtime handle (NULL = not resolved yet) */
+static elib_drv_node_t *s_sensor;
+uint8_t buf[16];
+
+if (s_sensor == NULL) {                        /* lazy: first use resolves it */
+    s_sensor = elib_drv_node_find("rhsensor");
+}
+if (s_sensor != NULL) {
+    (void)elib_drv_read(s_sensor, 0x20u, buf, sizeof buf);
+}
+
+/* Path B: cache the device id (uint32_t; fits config tables, ISR-friendly) */
+static uint32_t s_uart_id = ELIB_DRV_NODE_ID_INVALID;
+
+if (s_uart_id == ELIB_DRV_NODE_ID_INVALID) {
+    (void)elib_drv_node_id("uart0", &s_uart_id);   /* failure keeps it invalid */
+}
+if (s_uart_id != ELIB_DRV_NODE_ID_INVALID) {
+    elib_drv_node_t *uart = elib_drv_node_by_id(s_uart_id);
+    if (uart != NULL) {
+        (void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "AT\r\n", 4u);
+    }
+}
+```
+
+- `elib_drv_node_id()` is a linear lookup: resolve once at start-up or lazily on
+  first use, **never per I/O**; `elib_drv_node_by_id()` is O(1).
+- `elib_drv_deinit()` invalidates every handle and id, so application-side caches
+  must be cleared with it; see
+  [docs/usage_nodes_io.en.md](docs/usage_nodes_io.en.md#handles-and-device-ids)
+  for invalidation and concurrency rules.
+
 ## Device Tree Check Script
 
 Without compiling or running firmware, parse the `elib_drv_dt_node_t` arrays
@@ -339,6 +388,8 @@ device forwarding:
 | `elib_drv_init_tree(port, tree, nodes, cap)` | Validate, create locks, auto-init all nodes |
 | `elib_drv_deinit()` | Check open counts, deinit in reverse, destroy locks |
 | `elib_drv_node_find(name)` | Find the runtime handle by node name |
+| `elib_drv_node_id(name, &id)` | Resolve a name to a device id (handle array index); on failure `id` becomes `ELIB_DRV_NODE_ID_INVALID` |
+| `elib_drv_node_by_id(id)` | Get the runtime handle from a device id (O(1)); invalid ids return NULL |
 | `elib_drv_node_foreach(fn, arg)` | Walk every node |
 | `elib_drv_open/close(node, ...)` | Optional open/close with refcount and exclusive flag |
 | `elib_drv_read/write/ioctl(node, ext, ...)` | Unified node I/O; `ext` is the target selector |
@@ -427,7 +478,8 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
 
 Coverage: tree counting/depth/validation, automatic controller-first init,
 failure rollback, idempotent re-init, unified I/O, missing fops, exclusive,
-controller forwarding, log line endings and port/lock behavior.
+controller forwarding, name-to-device-id resolution and its failure sentinel,
+lazy cache idioms, log line endings and port/lock behavior.
 
 ## Layout
 

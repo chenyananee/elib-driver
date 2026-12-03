@@ -482,6 +482,192 @@ static void test_init_basic(void)
     CHECK(g_deinit_seq > 0);
 }
 
+static void test_node_id_lookup(void)
+{
+    static const char *const names[] = { "c0", "d0", "c1", "d1" };
+    uint32_t id;
+    uint32_t i;
+
+    reset_all();
+    CHECK_EQ(elib_drv_init_tree(NULL, &g_basic_tree, g_nodes,
+                                ELIB_DRV_ARRAY_SIZE(g_nodes)), 0);
+
+    /* ids follow the DFS pre-order of the enabled tree */
+    for (i = 0u; i < ELIB_DRV_ARRAY_SIZE(names); ++i) {
+        elib_drv_node_t *node;
+
+        id = 99u;
+        CHECK_EQ(elib_drv_node_id(names[i], &id), 0);
+        CHECK_EQ(id, i);
+        node = elib_drv_node_find(names[i]);
+        CHECK(node != NULL);
+        CHECK(elib_drv_node_by_id(id) == node);
+        CHECK_EQ(strcmp(elib_drv_node_name(node), names[i]), 0);
+    }
+
+    /* both paths address one object: controller resolution and I/O agree */
+    {
+        uint32_t d_id;
+        uint32_t c_id;
+        elib_drv_node_t *dev;
+
+        CHECK_EQ(elib_drv_node_id("d0", &d_id), 0);
+        CHECK_EQ(elib_drv_node_id("c0", &c_id), 0);
+        dev = elib_drv_node_by_id(d_id);
+        CHECK(dev != NULL);
+        CHECK(elib_drv_node_controller(dev) == elib_drv_node_by_id(c_id));
+
+        CHECK_EQ(elib_drv_read(dev, 7u, NULL, 0u), 0);
+        CHECK_EQ(g_d0.read_calls, 1);
+        CHECK_EQ(g_d0.last_ext, 7u);
+    }
+
+    /* every failure leaves the one canonical invalid id */
+    id = 77u;
+    CHECK_EQ(elib_drv_node_id("missing", &id), -ELIB_DRV_ERR_NOT_FOUND);
+    CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+    id = 77u;
+    CHECK_EQ(elib_drv_node_id("", &id), -ELIB_DRV_ERR_NOT_FOUND);
+    CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+    id = 77u;
+    CHECK_EQ(elib_drv_node_id(NULL, &id), -ELIB_DRV_ERR_INVALID_PARAM);
+    CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+    CHECK_EQ(elib_drv_node_id("c0", NULL), -ELIB_DRV_ERR_INVALID_PARAM);
+
+    /* the sentinel itself is UINT32_MAX and is always rejected by by_id */
+    {
+        uint32_t sentinel = ELIB_DRV_NODE_ID_INVALID;
+
+        CHECK(sentinel == UINT32_MAX);
+    }
+    CHECK(elib_drv_node_by_id(ELIB_DRV_NODE_ID_INVALID) == NULL);
+    CHECK(elib_drv_node_by_id((uint32_t)ELIB_DRV_ARRAY_SIZE(names)) == NULL);
+
+    /* disabled nodes get no id and do not consume one */
+    {
+        static const elib_drv_dt_node_t disabled_roots[] = {
+            { .name = "a", .options = { .fops = &g_empty_fops } },
+            {
+                .name = "b",
+                .status = ELIB_DRV_STATUS_DISABLED,
+                .options = { .fops = &g_empty_fops },
+            },
+            { .name = "c", .options = { .fops = &g_empty_fops } },
+        };
+        static const elib_drv_dt_t disabled_tree = {
+            disabled_roots, ELIB_DRV_ARRAY_SIZE(disabled_roots)
+        };
+        uint32_t a_id;
+        uint32_t c_id;
+
+        CHECK_EQ(elib_drv_deinit(), 0);
+        CHECK_EQ(elib_drv_init_tree(NULL, &disabled_tree, g_nodes, 8u), 0);
+        CHECK_EQ(elib_drv_node_id("a", &a_id), 0);
+        CHECK_EQ(a_id, 0u);
+        CHECK_EQ(elib_drv_node_id("c", &c_id), 0);
+        CHECK_EQ(c_id, 1u);
+        id = 33u;
+        CHECK_EQ(elib_drv_node_id("b", &id), -ELIB_DRV_ERR_NOT_FOUND);
+        CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+        CHECK(elib_drv_node_by_id(2u) == NULL);
+        CHECK_EQ(elib_drv_deinit(), 0);
+    }
+
+    /* lifecycle: deinit invalidates ids, re-init reproduces them */
+    CHECK_EQ(elib_drv_init_tree(NULL, &g_basic_tree, g_nodes,
+                                ELIB_DRV_ARRAY_SIZE(g_nodes)), 0);
+    CHECK_EQ(elib_drv_deinit(), 0);
+    CHECK(elib_drv_node_by_id(0u) == NULL);
+    id = 55u;
+    CHECK_EQ(elib_drv_node_id("c0", &id), -ELIB_DRV_ERR_NOT_INITIALIZED);
+    CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+    CHECK_EQ(elib_drv_init_tree(NULL, &g_basic_tree, g_nodes,
+                                ELIB_DRV_ARRAY_SIZE(g_nodes)), 0);
+    CHECK_EQ(elib_drv_node_id("c1", &id), 0);
+    CHECK_EQ(id, 2u);
+    CHECK_EQ(elib_drv_deinit(), 0);
+
+    /* empty tree: initialized, but nothing to resolve */
+    {
+        static const elib_drv_dt_t empty_tree = { NULL, 0u };
+
+        CHECK_EQ(elib_drv_init_tree(NULL, &empty_tree, NULL, 0u), 0);
+        id = 44u;
+        CHECK_EQ(elib_drv_node_id("x", &id), -ELIB_DRV_ERR_NOT_FOUND);
+        CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
+        CHECK(elib_drv_node_by_id(0u) == NULL);
+        CHECK_EQ(elib_drv_deinit(), 0);
+    }
+}
+
+/* ---- lazy-cache idioms recommended by the docs (usage_nodes_io) -------- */
+
+static elib_drv_node_t *g_lazy_handle;
+static uint32_t g_lazy_id = ELIB_DRV_NODE_ID_INVALID;
+
+/* Handle cache: NULL means "not resolved yet". */
+static elib_drv_node_t *lazy_handle_get(void)
+{
+    if (g_lazy_handle == NULL) {
+        g_lazy_handle = elib_drv_node_find("d1");
+    }
+    return g_lazy_handle;
+}
+
+/* Id cache: the invalid sentinel doubles as "not resolved yet". */
+static elib_drv_node_t *lazy_id_get(void)
+{
+    if (g_lazy_id == ELIB_DRV_NODE_ID_INVALID &&
+        elib_drv_node_id("d1", &g_lazy_id) != 0) {
+        return NULL;
+    }
+    return elib_drv_node_by_id(g_lazy_id);
+}
+
+/* deinit-path hook the docs require: drop every cached handle and id. */
+static void lazy_cache_reset(void)
+{
+    g_lazy_handle = NULL;
+    g_lazy_id = ELIB_DRV_NODE_ID_INVALID;
+}
+
+static void test_lazy_cache_pattern(void)
+{
+    elib_drv_node_t *by_handle;
+
+    reset_all();
+    lazy_cache_reset();
+    CHECK_EQ(elib_drv_init_tree(NULL, &g_basic_tree, g_nodes,
+                                ELIB_DRV_ARRAY_SIZE(g_nodes)), 0);
+
+    /* first use resolves the name; later calls reuse the cache */
+    by_handle = lazy_handle_get();
+    CHECK(by_handle != NULL);
+    CHECK(g_lazy_handle == by_handle);
+    CHECK(lazy_handle_get() == by_handle);
+
+    CHECK(lazy_id_get() != NULL);
+    CHECK_EQ(g_lazy_id, 3u);             /* d1 is the 4th enabled node */
+    CHECK(lazy_id_get() == by_handle);   /* both caches agree */
+
+    /* the cached handle is usable without another name lookup */
+    CHECK_EQ(elib_drv_node_open_count(by_handle), 0u);
+
+    /* deinit invalidates the manager: stale caches must be reset */
+    CHECK_EQ(elib_drv_deinit(), 0);
+    lazy_cache_reset();
+    CHECK(lazy_handle_get() == NULL);
+    CHECK(lazy_id_get() == NULL);
+
+    /* after re-init the same names resolve again */
+    CHECK_EQ(elib_drv_init_tree(NULL, &g_basic_tree, g_nodes,
+                                ELIB_DRV_ARRAY_SIZE(g_nodes)), 0);
+    CHECK(lazy_handle_get() == elib_drv_node_find("d1"));
+    CHECK(lazy_id_get() == elib_drv_node_by_id(3u));
+    CHECK_EQ(elib_drv_deinit(), 0);
+    lazy_cache_reset();
+}
+
 static void test_init_auto_all_and_reinit(void)
 {
     reset_all();
@@ -1424,10 +1610,14 @@ static void test_logging(void)
 static void test_api_when_not_initialized(void)
 {
     uint8_t b[1];
+    uint32_t id = 5u;
 
     (void)elib_drv_deinit();
     CHECK(elib_drv_node_find("x") == NULL);
     CHECK(elib_drv_of_find("x") == NULL);
+    CHECK(elib_drv_node_by_id(0u) == NULL);
+    CHECK_EQ(elib_drv_node_id("x", &id), -ELIB_DRV_ERR_NOT_INITIALIZED);
+    CHECK_EQ(id, ELIB_DRV_NODE_ID_INVALID);
     CHECK_EQ(elib_drv_read(NULL, 0u, b, sizeof(b)),
              -ELIB_DRV_ERR_NOT_INITIALIZED);
     CHECK_EQ(elib_drv_open(NULL, 0), -ELIB_DRV_ERR_NOT_INITIALIZED);
@@ -1440,6 +1630,8 @@ int main(void)
     (void)setvbuf(stdout, NULL, _IONBF, 0);
     RUN_TEST(test_dt_node_count);
     RUN_TEST(test_init_basic);
+    RUN_TEST(test_node_id_lookup);
+    RUN_TEST(test_lazy_cache_pattern);
     RUN_TEST(test_init_auto_all_and_reinit);
     RUN_TEST(test_controller_chain_and_cycle);
     RUN_TEST(test_init_failure_rollback);

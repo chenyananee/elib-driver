@@ -373,21 +373,66 @@ int elib_drv_deinit(void)
     return first_error;
 }
 
-elib_drv_node_t *elib_drv_node_find(const char *name)
+/* Linear name scan shared by node_find() and node_id(). name must not be
+ * NULL (both callers validate it). Returns 0 and writes the handle array
+ * index on success, -ELIB_DRV_ERR_NOT_FOUND otherwise; *out_index is only
+ * written on success. */
+static int find_node_index(const char *name, uint32_t *out_index)
 {
     uint32_t i;
+
+    for (i = 0u; i < elib_drv_g_manager.node_count; ++i) {
+        const elib_drv_node_t *node = &elib_drv_g_manager.nodes[i];
+
+        if (node->dt->name != NULL && strcmp(node->dt->name, name) == 0) {
+            *out_index = i;
+            return 0;
+        }
+    }
+    return -ELIB_DRV_ERR_NOT_FOUND;
+}
+
+elib_drv_node_t *elib_drv_node_find(const char *name)
+{
+    uint32_t index;
 
     if (!elib_drv_g_manager.initialized || name == NULL) {
         return NULL;
     }
-    for (i = 0u; i < elib_drv_g_manager.node_count; ++i) {
-        elib_drv_node_t *node = &elib_drv_g_manager.nodes[i];
-
-        if (node->dt->name != NULL && strcmp(node->dt->name, name) == 0) {
-            return node;
-        }
+    if (find_node_index(name, &index) != 0) {
+        return NULL;
     }
-    return NULL;
+    return &elib_drv_g_manager.nodes[index];
+}
+
+int elib_drv_node_id(const char *name, uint32_t *out_id)
+{
+    if (out_id == NULL) {
+        return -ELIB_DRV_ERR_INVALID_PARAM;
+    }
+
+    /* Uniform invalid value: every failure path leaves this in place. */
+    *out_id = ELIB_DRV_NODE_ID_INVALID;
+
+    if (!elib_drv_g_manager.initialized) {
+        return -ELIB_DRV_ERR_NOT_INITIALIZED;
+    }
+    if (name == NULL) {
+        return -ELIB_DRV_ERR_INVALID_PARAM;
+    }
+    if (find_node_index(name, out_id) != 0) {
+        return -ELIB_DRV_ERR_NOT_FOUND;
+    }
+    return 0;
+}
+
+elib_drv_node_t *elib_drv_node_by_id(uint32_t id)
+{
+    if (!elib_drv_g_manager.initialized ||
+        id >= elib_drv_g_manager.node_count) {
+        return NULL;
+    }
+    return &elib_drv_g_manager.nodes[id];
 }
 
 int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),

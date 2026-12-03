@@ -135,6 +135,76 @@ device forwarding, and each side's `ext` never interferes with the other.
 
 This uses the same API and the same controller lock as device forwarding.
 
+## Handles and Device IDs
+
+After init the same node can be reached in two equivalent ways:
+
+| Way | Resolve API | Hot-path use | When |
+|-----|-------------|--------------|------|
+| Cache the handle | `elib_drv_node_find(name)` | use the returned `elib_drv_node_t *` | long-lived in app/driver code |
+| Cache the device id | `elib_drv_node_id(name, &id)` | `elib_drv_node_by_id(id)` | id in config tables/structs; ISR read-only friendly |
+
+- A device id is the handle array index filled by `init_tree` (0 …
+  `node_count-1`), DFS pre-order over **enabled nodes only**. It dies with
+  `deinit`; re-initializing the same tree reproduces the same values, but never
+  treat it as a compile-time constant -- disabling a node shifts every later id.
+- Both paths address the **same handle object**: `elib_drv_node_by_id(id)`
+  equals `elib_drv_node_find(name)`.
+- `elib_drv_node_id()` is a **linear lookup** (the same loop as `node_find`);
+  only `by_id()` is O(1).
+- Uniform invalid values: `NULL` for pointers, `0` for counts and
+  `ELIB_DRV_NODE_ID_INVALID` (`UINT32_MAX`, the family's `-1` in unsigned form)
+  for device ids. Every `elib_drv_node_id()` failure writes that value;
+  `elib_drv_node_by_id(ELIB_DRV_NODE_ID_INVALID)` returns `NULL`.
+
+### Hot path: lazy caching
+
+**Rule**: resolve the name once -- eagerly at start-up or lazily on first use --
+and use only the cache on every I/O.
+
+Handle cache:
+
+```c
+static elib_drv_node_t *s_i2c;      /* NULL = not resolved yet */
+
+static elib_drv_node_t *i2c_get(void)
+{
+    if (s_i2c == NULL) {            /* lazy: the first call does the lookup */
+        s_i2c = elib_drv_node_find("i2c1");
+    }
+    return s_i2c;                   /* every later call is a pointer read */
+}
+```
+
+Device id cache (the invalid sentinel is the "not resolved yet" marker):
+
+```c
+static uint32_t s_i2c_id = ELIB_DRV_NODE_ID_INVALID;
+
+static elib_drv_node_t *i2c_get(void)
+{
+    if (s_i2c_id == ELIB_DRV_NODE_ID_INVALID &&
+        elib_drv_node_id("i2c1", &s_i2c_id) != 0) {
+        return NULL;                /* failure keeps the id invalid */
+    }
+    return elib_drv_node_by_id(s_i2c_id);
+}
+```
+
+- **Invalidation**: `elib_drv_deinit()` invalidates every handle and id, so the
+  application must clear its caches -- a `drv_cache_reset()` on the deinit path
+  that sets handles to `NULL` and ids to `ELIB_DRV_NODE_ID_INVALID` is the
+  recommended pattern. After a re-init with a changed tree/`status` an old id may
+  point at another node, so **never reuse it**.
+- **Concurrency/ISR**: the lookup APIs are read-only and may run concurrently in
+  tasks, but the **first write into a cache variable is not thread safe**. Fill
+  it before the scheduler starts or protect it with an application mutex; **never
+  do the first lazy resolve from an ISR** -- an ISR only reads a cache that is
+  already filled.
+- **Forwarding path**: a device driver should prefer the already resolved
+  `elib_drv_node_controller(node)` over calling
+  `elib_drv_node_find(elib_drv_node_controller_name(node))` on every I/O.
+
 ## Explicit Locking
 
 A driver that needs to group several controller operations can lock explicitly:
@@ -164,4 +234,5 @@ blocking can happen there.
 | close of an unopened node | `-NOT_OPEN` |
 | read/write driver result > len | `-IO` |
 | node/controller lookup failure | `-NOT_FOUND` / `-INVALID_PARAM` at init |
+| device id resolution failure | `-NOT_FOUND` / `-INVALID_PARAM`; `out_id` becomes `ELIB_DRV_NODE_ID_INVALID` |
 | illegal `ext` value | not validated by the framework; the driver returns its own error |

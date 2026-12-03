@@ -56,7 +56,8 @@ Consequences:
 - A shared controller is initialized once.
 - A node gets one init call per init run.
 - During init the manager is already marked initialized, so `fops->init` may
-  call `elib_drv_node_find()` / `elib_drv_of_find()` and read ctx.
+  call `elib_drv_node_find()` / `elib_drv_node_id()` / `elib_drv_of_find()` and
+  read ctx.
 - A node without `fops->init` is marked DONE and its children can proceed.
 
 ## Failure Rollback
@@ -84,6 +85,8 @@ int elib_drv_deinit(void);
   down.
 - Calls `fops->deinit` in reverse init order (children before controllers).
 - Destroys locks and clears the manager; the log setting survives.
+- Every application-cached handle and device id is invalidated: the deinit path
+  must clear the caches (handles to `NULL`, ids to `ELIB_DRV_NODE_ID_INVALID`).
 - If a fops->deinit returns an error, the remaining nodes are still torn down
   and the first error is returned.
 
@@ -94,7 +97,8 @@ int elib_drv_deinit(void);
 - fops->init/deinit/open/close must tolerate repeated calls. The framework only
   guarantees one init per node per run; it does not make register writes
   idempotent for the driver.
-- The tree and handle array may be reused; init refills the handles.
+- The tree and handle array may be reused; init refills the handles and device
+  ids are recomputed from the new tree. Caches never survive a deinit.
 
 ## Error Table
 

@@ -125,6 +125,72 @@ controller（例如 `elib_drv_read(i2c, 0x68, buf, len)`），与 device 转发�
 
 与 device 转发共用同一套 API 和同一把 controller 锁。
 
+## 句柄与设备 id
+
+初始化完成后，同一个节点有两种等价访问方式：
+
+| 方式 | 解析 API | 热路径取用 | 适用 |
+|------|----------|-----------|------|
+| 缓存句柄 | `elib_drv_node_find(name)` | 直接用返回的 `elib_drv_node_t *` | 应用/驱动内长期持有 |
+| 缓存设备 id | `elib_drv_node_id(name, &id)` | `elib_drv_node_by_id(id)` | id 放配置表/结构体；ISR 只读友好 |
+
+- 设备 id 就是 `init_tree` 填充的句柄数组下标（0 … `node_count-1`），DFS 先序、
+  **只数启用节点**。`deinit` 后失效；同一棵树重新 init 后重算一致，但**不要**
+  把它当编译期常量——失能节点变化会让后面的 id 移位。
+- 两条路径指向**同一个句柄对象**：`elib_drv_node_by_id(id)` 与
+  `elib_drv_node_find(name)` 的返回值相等。
+- `elib_drv_node_id()` 是**线性查找**（和 `node_find` 同一循环），只有
+  `by_id()` 是 O(1)。
+- 统一无效值：指针用 `NULL`、计数用 `0`、设备 id 用 `ELIB_DRV_NODE_ID_INVALID`
+  （`UINT32_MAX`，家族 `-1` 的无符号形式）。`elib_drv_node_id()` 的任何失败
+  都会把 out 写成该值；`elib_drv_node_by_id(ELIB_DRV_NODE_ID_INVALID)` 返回
+  `NULL`。
+
+### 热路径：懒加载缓存
+
+**原则**：名字解析只做一次——启动期预解析（eager）或首次使用时解析（lazy）
+都行，每笔 I/O 只用缓存。
+
+句柄缓存：
+
+```c
+static elib_drv_node_t *s_i2c;      /* NULL = 尚未解析 */
+
+static elib_drv_node_t *i2c_get(void)
+{
+    if (s_i2c == NULL) {            /* 懒加载：第一次调用才查名 */
+        s_i2c = elib_drv_node_find("i2c1");
+    }
+    return s_i2c;                   /* 之后每次都是指针解引用 */
+}
+```
+
+设备 id 缓存（无效值天然就是"尚未解析"标记）：
+
+```c
+static uint32_t s_i2c_id = ELIB_DRV_NODE_ID_INVALID;
+
+static elib_drv_node_t *i2c_get(void)
+{
+    if (s_i2c_id == ELIB_DRV_NODE_ID_INVALID &&
+        elib_drv_node_id("i2c1", &s_i2c_id) != 0) {
+        return NULL;                /* 失败时 s_i2c_id 仍为无效值 */
+    }
+    return elib_drv_node_by_id(s_i2c_id);
+}
+```
+
+- **失效**：`elib_drv_deinit()` 后句柄和 id 全部失效，应用侧必须清缓存——
+  推荐一个 `drv_cache_reset()` 在 deinit 路径统一把句柄置 `NULL`、id 置
+  `ELIB_DRV_NODE_ID_INVALID`。re-init 且树/`status` 变化时旧 id 可能指向别的
+  节点，**绝不复用**。
+- **并发/ISR**：查找 API 本身只读，可在任务间并发调用；但"首次写入缓存变量"
+  不是线程安全的。懒加载要么在调度器启动前完成首次填充，要么用应用互斥量保护；
+  **不要在 ISR 里做首次懒加载**——ISR 只读已经填好的缓存。
+- **转发路径**：device 驱动优先用 init 时已解析好的
+  `elib_drv_node_controller(node)`，而不是每笔 I/O 调
+  `elib_drv_node_find(elib_drv_node_controller_name(node))`。
+
 ## 显式加锁
 
 需要把多次 controller 操作合并时，驱动可显式加锁：
@@ -152,4 +218,5 @@ if (elib_drv_node_lock(ctrl, 100u) != 0) {
 | close 未打开节点 | `-NOT_OPEN` |
 | read/write 驱动返回值 > len | `-IO` |
 | 节点名/controller 查找失败 | `-NOT_FOUND` / 初始化为 `-INVALID_PARAM` |
+| 设备 id 解析失败 | `-NOT_FOUND` / `-INVALID_PARAM`，`out_id` 写成 `ELIB_DRV_NODE_ID_INVALID` |
 | `ext` 取值非法 | 框架不校验，由驱动自行判定并返回其错误 |

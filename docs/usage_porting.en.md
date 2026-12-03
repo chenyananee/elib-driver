@@ -148,12 +148,17 @@ Such a node never touches a lock at **any** stage:
 | Operation | In an ISR |
 |-----------|-----------|
 | `elib_drv_read/write/ioctl()` on a `lock_disabled` node | allowed, no lock, no log |
-| `elib_drv_node_find()`, `elib_drv_of_*()`, `*_name/ctx/controller` | allowed (read-only data plus initialized manager fields; 3.x has no runtime registration, so there is no concurrent write) |
+| `elib_drv_node_find()`, `elib_drv_node_id()`, `elib_drv_node_by_id()`, `elib_drv_of_*()`, `*_name/ctx/controller` | allowed (read-only data plus initialized manager fields; 3.x has no runtime registration, so there is no concurrent write) |
 | `elib_drv_node_lock()/unlock()` on a `lock_disabled` node | allowed, no-op |
 | `elib_drv_open()/close()` | forbidden, they call the printf-style log |
 | `elib_drv_init_tree()/deinit()` | forbidden, they rewrite the manager and log |
 | `elib_drv_node_lock()` on a **locked** node | forbidden, it would block |
 | a forwarding chain that reaches a **locked** node | forbidden, deadlock on the upper mutex |
+
+**Never do the first lazy resolve from an ISR**: the lookup APIs are read-only,
+but writing the result into an application cache variable is not interrupt safe;
+fill the cache before the scheduler starts or in task context and let the ISR
+read it.
 
 ### Mixed lock-chain rules
 
@@ -194,6 +199,8 @@ avoided by convention rather than rejected at run time.
 
 1. Call `elib_drv_init_tree()` before the scheduler starts or from a safe boot
    task.
-2. After init, tasks obtain handles with `elib_drv_node_find()` and perform I/O.
+2. After init, tasks obtain handles with `elib_drv_node_find()` (or resolve a
+   device id and use `elib_drv_node_by_id()`) and perform I/O; resolve once and
+   cache, never per I/O.
 3. Stop application work, then call `elib_drv_deinit()` after all node
    `open_count` values reach zero.

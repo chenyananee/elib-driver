@@ -227,6 +227,8 @@ const elib_drv_dt_node_t *children =
   check `status` while walking it.
 - For the resolved controller use `elib_drv_node_controller()` /
   `elib_drv_node_controller_name()`.
+- Runtime node access (cached handle or cached device id) is covered in
+  [usage_nodes_io](usage_nodes_io.en.md#handles-and-device-ids).
 
 ## Offline Check Script
 

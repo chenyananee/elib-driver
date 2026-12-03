@@ -21,7 +21,7 @@
   可从中断调用；锁按节点独立，与加锁节点混用互不影响
 - 可选 printf 风格流程日志，锁外打印，支持整段裁剪和行尾配置
 
-当前版本：**4.0.0**（`ELIB_DRV_VERSION`）。
+当前版本：**4.1.0**（`ELIB_DRV_VERSION`）。
 
 ## 特性
 
@@ -33,6 +33,14 @@
   失能整棵子树。想临时去掉一个节点时不必删掉整段配置
 - **节点名唯一**：`elib_drv_node_find()`、`elib_drv_of_find()`、device 找
   controller 都用节点名
+- **两种等价的节点访问方式**：`elib_drv_node_find(name)` 直接拿运行时句柄，或
+  `elib_drv_node_id(name, &id)` 把名字解析成**设备 id**（句柄数组下标）后用
+  `elib_drv_node_by_id(id)` 取回，两者指向同一个句柄。名字查找是线性的，只在
+  启动期或首次使用时解析一次——热路径请缓存句柄或 id（懒加载示例见
+  [docs/usage_nodes_io.md](docs/usage_nodes_io.md#句柄与设备-id)）
+- **统一无效值**：句柄/指针用 `NULL`、计数用 `0`、设备 id 用
+  `ELIB_DRV_NODE_ID_INVALID`（`UINT32_MAX`，即家族 `-1` 的无符号形式）；
+  `elib_drv_node_id()` 任何失败都会把 out 写成该值，全库不再有第二个同义魔数
 - **自动 controller-first 初始化**：`init_tree` 递归先初始化 controller，再初始化
   依赖它的节点；同一节点一次 init 只调用一次 `fops->init`；失败按逆序回滚
 - **fops 幂等**：`init/deinit` 可能在 deinit→init 循环中再次调用；用户实现需可重复
@@ -201,6 +209,41 @@ elib_drv_deinit();
 free(nodes);
 ```
 
+### 句柄还是设备 id
+
+初始化完成后，同一个节点有两种等价拿法，按场景选一种缓存：
+
+```c
+/* 方式 A：缓存运行时句柄（NULL = 尚未解析） */
+static elib_drv_node_t *s_sensor;
+uint8_t buf[16];
+
+if (s_sensor == NULL) {                        /* 懒加载：首次使用时查名 */
+    s_sensor = elib_drv_node_find("rhsensor");
+}
+if (s_sensor != NULL) {
+    (void)elib_drv_read(s_sensor, 0x20u, buf, sizeof buf);
+}
+
+/* 方式 B：缓存设备 id（uint32_t，适合放配置表，ISR 只读友好） */
+static uint32_t s_uart_id = ELIB_DRV_NODE_ID_INVALID;
+
+if (s_uart_id == ELIB_DRV_NODE_ID_INVALID) {
+    (void)elib_drv_node_id("uart0", &s_uart_id);   /* 失败即保持无效值 */
+}
+if (s_uart_id != ELIB_DRV_NODE_ID_INVALID) {
+    elib_drv_node_t *uart = elib_drv_node_by_id(s_uart_id);
+    if (uart != NULL) {
+        (void)elib_drv_write(uart, ELIB_DRV_EXT_DEFAULT, "AT\r\n", 4u);
+    }
+}
+```
+
+- `elib_drv_node_id()` 是线性查找：启动期预解析或首次使用时懒加载一次即可，
+  **不要放在每笔 I/O 里**；`elib_drv_node_by_id()` 是 O(1)。
+- `elib_drv_deinit()` 后句柄与 id 全部失效，应用侧缓存必须一起清空；
+  失效与并发规则见 [docs/usage_nodes_io.md](docs/usage_nodes_io.md#句柄与设备-id)。
+
 ## 设备树检查脚本
 
 不编译、不运行固件，直接解析 C 源里的 `elib_drv_dt_node_t` 数组：
@@ -320,6 +363,8 @@ device 转发:
 | `elib_drv_init_tree(port, tree, nodes, cap)` | 校验、建锁、自动初始化全部节点 |
 | `elib_drv_deinit()` | 检查打开计数，逆序 deinit，销毁锁 |
 | `elib_drv_node_find(name)` | 按节点名取运行时句柄 |
+| `elib_drv_node_id(name, &id)` | 按节点名解析设备 id（句柄数组下标）；失败时 `id` 写成 `ELIB_DRV_NODE_ID_INVALID` |
+| `elib_drv_node_by_id(id)` | 设备 id 取运行时句柄（O(1)）；无效 id 返回 NULL |
 | `elib_drv_node_foreach(fn, arg)` | 遍历所有节点 |
 | `elib_drv_open/close(node, ...)` | 可选 open/close，引用计数 + 独占 |
 | `elib_drv_read/write/ioctl(node, ext, ...)` | 统一节点 I/O；`ext` 为目标选择符 |
@@ -398,7 +443,8 @@ gcc -std=c99 -pthread -Iinclude test/test_elib_drv_mt.c src/*.c \
 ```
 
 测试覆盖：树计数/深度/校验、auto controller-first init、失败回滚、幂等/reinit、
-统一 I/O、缺失 fops、exclusive、controller 转发、日志行尾、锁/端口。
+统一 I/O、缺失 fops、exclusive、controller 转发、名字→设备 id 解析与失败哨兵、
+懒加载缓存、日志行尾、锁/端口。
 
 ## 目录
 

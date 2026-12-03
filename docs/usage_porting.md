@@ -138,12 +138,15 @@ elib_drv_init_tree(NULL, &tree, nodes, node_capacity);
 | 操作 | ISR 内 |
 |------|--------|
 | `elib_drv_read/write/ioctl()`（`lock_disabled` 节点） | ✅ 允许，无锁无日志 |
-| `elib_drv_node_find()`、`elib_drv_of_*()`、`*_name/ctx/controller` | ✅ 允许（只读常量数据与已初始化的 manager 字段；3.x 无运行时注册，无并发写） |
+| `elib_drv_node_find()`、`elib_drv_node_id()`、`elib_drv_node_by_id()`、`elib_drv_of_*()`、`*_name/ctx/controller` | ✅ 允许（只读常量数据与已初始化的 manager 字段；3.x 无运行时注册，无并发写） |
 | `elib_drv_node_lock()/unlock()`（`lock_disabled` 节点） | ✅ 空操作 |
 | `elib_drv_open()/close()` | ❌ 会调用 printf 风格日志 |
 | `elib_drv_init_tree()/deinit()` | ❌ 改写 manager 且打日志 |
 | 对**加锁节点**调用 `elib_drv_node_lock()` | ❌ 会阻塞 |
 | 经由**加锁节点**的转发链 | ❌ 卡在上层锁上死锁 |
+
+**首次懒加载不要放 ISR**：查找 API 本身只读，但把结果写进应用侧缓存变量不是
+中断安全操作；缓存应在调度器启动前或任务上下文里填好，ISR 只读已填好的缓存。
 
 ### 混合锁链规则
 
@@ -179,5 +182,6 @@ elib_drv_init_tree(NULL, &tree, nodes, node_capacity);
 ## 初始化顺序建议
 
 1. 在调度器启动前或安全启动任务中调用 `elib_drv_init_tree()`。
-2. 初始化完成后，各任务再用 `elib_drv_node_find()` 取句柄并做 I/O。
+2. 初始化完成后，各任务再用 `elib_drv_node_find()` 取句柄（或解析成设备 id 后
+   用 `elib_drv_node_by_id()` 取回）并做 I/O；解析只做一次并缓存，热路径不再查名。
 3. 关闭业务后再 `elib_drv_deinit()`；确保所有节点 `open_count == 0`。

@@ -55,7 +55,7 @@ init_node(n):
 - 共享 controller 只初始化一次。
 - 一次 init 中同一节点只调用一次。
 - init 过程中 manager 已标记 initialized，因此 fops->init 内可以
-  `elib_drv_node_find()` / `elib_drv_of_find()` / 读 ctx。
+  `elib_drv_node_find()` / `elib_drv_node_id()` / `elib_drv_of_find()` / 读 ctx。
 - 无 `fops->init` 的节点也标记 DONE，子节点可继续。
 
 ## 失败回滚
@@ -81,6 +81,8 @@ int elib_drv_deinit(void);
 - 任一节点 `open_count != 0` 返回 `-BUSY`，不会部分拆除。
 - 按 init 逆序调用 `fops->deinit`（子节点先于 controller）。
 - 销毁锁，清空 manager；log 配置保留。
+- 应用侧缓存的句柄与设备 id 全部失效：deinit 路径必须清空缓存（句柄置 `NULL`，
+  id 置 `ELIB_DRV_NODE_ID_INVALID`）。
 - fops->deinit 返回错误时继续拆完其它节点，返回第一个错误。
 
 ## 幂等与重复初始化
@@ -89,7 +91,8 @@ int elib_drv_deinit(void);
 - 未 deinit 时重复 init 返回 `-ALREADY_INIT`。
 - fops->init/deinit/open/close 必须可重复调用；框架只保证一次 init 中不重复
   初始化同一节点，不替用户保证寄存器级幂等。
-- 句柄数组和树可以在 re-init 时复用；init 会重新填句柄。
+- 句柄数组和树可以在 re-init 时复用；init 会重新填句柄，设备 id 按新树重算。
+  缓存不可跨 deinit 复用。
 
 ## 错误表
 

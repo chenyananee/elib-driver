@@ -27,6 +27,12 @@
  *    ENTIRE forwarding chain is lock_disabled, otherwise it blocks on an upper
  *    node's mutex and deadlocks. All counts and flags use fixed width types
  *    (uint32_t/uint8_t); only status returns use int and byte lengths size_t.
+ *  - Two equivalent node access paths after init: cache the runtime handle from
+ *    node_find() (or node_by_id()), or resolve a name once to a device id
+ *    (elib_drv_node_id(), the handle array index) and call node_by_id(). Name
+ *    lookup is linear, so resolve once at start-up or lazily on first use and
+ *    never per I/O. Invalid values are uniform: NULL for handles/pointers, 0
+ *    for counts and ELIB_DRV_NODE_ID_INVALID for device ids.
  *  - Optional printf style flow log, called outside the framework locks.
  */
 #ifndef ELIB_DRV_H
@@ -39,7 +45,7 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "4.0.0"
+#define ELIB_DRV_VERSION "4.1.0"
 
 /* A timeout VALUE the framework passes to the port verbatim. Whether it means
  * "wait forever" is entirely up to the port implementation -- the framework
@@ -210,6 +216,17 @@ typedef struct {
  * driver is free to treat 0 as a real address when that is meaningful. */
 #define ELIB_DRV_EXT_DEFAULT 0u
 
+/* ---- invalid device id -------------------------------------------------
+ *
+ * The one integer sentinel of the library (the elib family's -1 in unsigned
+ * form): valid ids are [0, node_count), so UINT32_MAX can never collide.
+ * It is also the "not resolved yet" seed of a lazily cached id:
+ *
+ *     static uint32_t id = ELIB_DRV_NODE_ID_INVALID;
+ *
+ * Do not add a second, differently-valued id/index sentinel. */
+#define ELIB_DRV_NODE_ID_INVALID UINT32_MAX
+
 /* ---- manager ----------------------------------------------------------- */
 
 /* Count all ENABLED nodes of a tree. Can be called before init, for example to
@@ -233,6 +250,28 @@ int elib_drv_deinit(void);
 
 /* Find by node name. Returns NULL when not initialized or not found. */
 elib_drv_node_t *elib_drv_node_find(const char *name);
+
+/* Resolve a node name to its device id: the node's index in the caller
+ * supplied handle array (0 .. node_count-1), DFS order over ENABLED nodes
+ * only. The id is stable while the manager stays initialized and is what
+ * elib_drv_node_by_id() expects. Requires an initialized manager.
+ *
+ * Name lookup is linear, exactly like elib_drv_node_find(): resolve once
+ * (at start-up or lazily on first use) and cache the id or the handle --
+ * never look a name up in an I/O path.
+ *
+ * Every failure writes ELIB_DRV_NODE_ID_INVALID through out_id when out_id
+ * is not NULL: -INVALID_PARAM for a NULL name or out_id, -NOT_INITIALIZED
+ * before init_tree, -NOT_FOUND for an unknown, empty or disabled name.
+ * Returns 0 on success and writes the valid id. */
+int elib_drv_node_id(const char *name, uint32_t *out_id);
+
+/* Get the node handle for a device id resolved by elib_drv_node_id().
+ * Returns NULL when the manager is not initialized or id >= node_count, so
+ * ELIB_DRV_NODE_ID_INVALID is always rejected. The returned handle is the
+ * exact object elib_drv_node_find() would return; both access paths are
+ * equivalent. O(1). */
+elib_drv_node_t *elib_drv_node_by_id(uint32_t id);
 
 /* Walk every node in tree order. A non-zero return from fn stops the walk and
  * is returned as is. fn must not init/deinit the manager. */
