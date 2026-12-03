@@ -21,7 +21,7 @@
   可从中断调用；锁按节点独立，与加锁节点混用互不影响
 - 可选 printf 风格流程日志，锁外打印，支持整段裁剪和行尾配置
 
-当前版本：**4.1.0**（`ELIB_DRV_VERSION`）。
+当前版本：**4.2.0**（`ELIB_DRV_VERSION`）。
 
 ## 特性
 
@@ -41,6 +41,10 @@
 - **统一无效值**：句柄/指针用 `NULL`、计数用 `0`、设备 id 用
   `ELIB_DRV_NODE_ID_INVALID`（`UINT32_MAX`，即家族 `-1` 的无符号形式）；
   `elib_drv_node_id()` 任何失败都会把 out 写成该值，全库不再有第二个同义魔数
+- **节点访问权限**：`options.flags` 支持 `READABLE` / `WRITABLE` / `IOCTL`
+  三个访问位（与 `EXCLUSIVE` 正交）。未声明任何访问位的节点不受限（兼容旧树）；
+  一旦声明就进入白名单，无权限的 `read/write/ioctl` 在**取锁前**直接返回
+  `-ACCESS`，不调驱动回调；`open/close` 不受权限位限制
 - **自动 controller-first 初始化**：`init_tree` 递归先初始化 controller，再初始化
   依赖它的节点；同一节点一次 init 只调用一次 `fops->init`；失败按逆序回滚
 - **fops 幂等**：`init/deinit` 可能在 deinit→init 循环中再次调用；用户实现需可重复

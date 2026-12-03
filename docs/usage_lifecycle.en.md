@@ -108,6 +108,7 @@ int elib_drv_deinit(void);
 | `-ALREADY_INIT` | manager already initialized |
 | `-ALREADY_EXIST` | duplicate node name |
 | `-NOT_FOUND` | controller name does not exist |
+| `-ACCESS` | node access flags (READABLE/WRITABLE/IOCTL) deny the operation |
 | `-NO_SLOT` | node count > node_capacity, or nodes is NULL |
 | `-LOCK` | lock creation failed |
 | `-BUSY` | deinit with open nodes / init in progress |

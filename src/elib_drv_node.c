@@ -103,6 +103,18 @@ int elib_drv_close(elib_drv_node_t *node)
     return rc;
 }
 
+/* Access bits: no access bit declared = unrestricted (legacy trees); with at
+ * least one declared this is an allow-list per operation. */
+static int access_allowed(const elib_drv_node_t *node, uint32_t bit)
+{
+    uint32_t flags = node->dt->options.flags;
+
+    if ((flags & ELIB_DRV_DEV_F_ACCESS_MASK) == 0u) {
+        return 1;
+    }
+    return (flags & bit) != 0u;
+}
+
 int elib_drv_read(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len)
 {
     const elib_drv_fops_t *fops;
@@ -116,6 +128,9 @@ int elib_drv_read(elib_drv_node_t *node, uint32_t ext, void *buf, size_t len)
     }
     if (len > (size_t)INT_MAX || (buf == NULL && len != 0u)) {
         return -ELIB_DRV_ERR_INVALID_PARAM;
+    }
+    if (!access_allowed(node, ELIB_DRV_DEV_F_READABLE)) {
+        return -ELIB_DRV_ERR_ACCESS;
     }
 
     rc = lock_node(node);
@@ -156,6 +171,9 @@ int elib_drv_write(elib_drv_node_t *node, uint32_t ext,
     if (len > (size_t)INT_MAX || (buf == NULL && len != 0u)) {
         return -ELIB_DRV_ERR_INVALID_PARAM;
     }
+    if (!access_allowed(node, ELIB_DRV_DEV_F_WRITABLE)) {
+        return -ELIB_DRV_ERR_ACCESS;
+    }
 
     rc = lock_node(node);
     if (rc != 0) {
@@ -190,6 +208,9 @@ int elib_drv_ioctl(elib_drv_node_t *node, uint32_t cmd, void *arg)
     }
     if (!node_valid(node)) {
         return -ELIB_DRV_ERR_INVALID_PARAM;
+    }
+    if (!access_allowed(node, ELIB_DRV_DEV_F_IOCTL)) {
+        return -ELIB_DRV_ERR_ACCESS;
     }
 
     rc = lock_node(node);

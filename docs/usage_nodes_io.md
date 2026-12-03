@@ -42,6 +42,44 @@ typedef struct {
 - 未 open 时 read/write/ioctl 仍然可用，适合“init 已经完成硬件初始化”的驱动。
 - 独占节点在已打开时再次 open 返回 `-BUSY`。
 
+## 访问权限位
+
+`options.flags` 在 `EXCLUSIVE` 之外还提供三个**访问位**，与 `EXCLUSIVE` 正交：
+
+| 位 | 允许的操作 |
+|----|-----------|
+| `ELIB_DRV_DEV_F_READABLE` | `elib_drv_read()` |
+| `ELIB_DRV_DEV_F_WRITABLE` | `elib_drv_write()` |
+| `ELIB_DRV_DEV_F_IOCTL` | `elib_drv_ioctl()`（控制/执行） |
+
+规则：
+
+- **未声明任何访问位 = 不受限**（`flags = 0` 或只有 `EXCLUSIVE` 的旧树行为不变）。
+- 一旦声明任意访问位，即进入**白名单**：只有置位的操作被允许。
+- 无权限的调用在**取节点锁之前**返回 `-ELIB_DRV_ERR_ACCESS`，不调用 fops、不产生
+  日志，因此不会阻塞，可在 ISR 中安全返回。
+- 优先级：参数非法 `-INVALID_PARAM` > 权限 `-ACCESS` > 钩子缺失 `-NOT_SUPPORTED`。
+- `open/close` 只做所有权/引用计数，**不受访问位限制**。
+- **ioctl 为什么单独一位**：ioctl 是控制面（复位、擦除、改波特率/总线配置、电源），
+  能力大于普通读写；如果不单独设位，"只读"节点仍能被一条 ioctl 修改。
+- init 会拒绝 `ELIB_DRV_DEV_F_MASK` 之外的位（`-INVALID_PARAM`），防止笔误退化成
+  "未声明权限 = 不受限"。
+
+示例：
+
+```c
+static const elib_drv_dt_node_t sensor = {
+    .name = "sensor",
+    .options = {
+        .fops  = &sensor_fops,
+        .ctx   = &sensor_cfg,
+        .flags = ELIB_DRV_DEV_F_READABLE,   /* 只读 */
+    },
+};
+
+/* read() 正常，write()/ioctl() 返回 -ELIB_DRV_ERR_ACCESS */
+```
+
 ## read / write / ioctl
 
 ```c
@@ -218,5 +256,6 @@ if (elib_drv_node_lock(ctrl, 100u) != 0) {
 | close 未打开节点 | `-NOT_OPEN` |
 | read/write 驱动返回值 > len | `-IO` |
 | 节点名/controller 查找失败 | `-NOT_FOUND` / 初始化为 `-INVALID_PARAM` |
+| 访问位不允许该操作 | `-ACCESS`（取锁前返回，不调 fops） |
 | 设备 id 解析失败 | `-NOT_FOUND` / `-INVALID_PARAM`，`out_id` 写成 `ELIB_DRV_NODE_ID_INVALID` |
 | `ext` 取值非法 | 框架不校验，由驱动自行判定并返回其错误 |

@@ -102,6 +102,7 @@ int elib_drv_deinit(void);
 | `-ALREADY_INIT` | manager 已初始化 |
 | `-ALREADY_EXIST` | 节点名重复 |
 | `-NOT_FOUND` | controller 名字不存在 |
+| `-ACCESS` | 节点访问位（READABLE/WRITABLE/IOCTL）不允许该操作 |
 | `-NO_SLOT` | 节点数 > node_capacity，或 nodes 为空 |
 | `-LOCK` | 创建锁失败 |
 | `-BUSY` | deinit 时有打开节点 / init 进行中 |

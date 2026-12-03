@@ -44,6 +44,51 @@ retrieved with `elib_drv_node_ctx(node)`.
   already brings the hardware up.
 - Opening an already-open exclusive node returns `-BUSY`.
 
+## Access Flags
+
+Next to `EXCLUSIVE`, `options.flags` carries three **access bits**, orthogonal
+to `EXCLUSIVE`:
+
+| Bit | Operation allowed |
+|-----|-------------------|
+| `ELIB_DRV_DEV_F_READABLE` | `elib_drv_read()` |
+| `ELIB_DRV_DEV_F_WRITABLE` | `elib_drv_write()` |
+| `ELIB_DRV_DEV_F_IOCTL` | `elib_drv_ioctl()` (control / execute) |
+
+Rules:
+
+- **No access bit declared = unrestricted** (`flags = 0` and `EXCLUSIVE`-only
+  trees keep their old behaviour).
+- As soon as any access bit is set the node switches to an **allow-list**: only
+  the set operations pass.
+- A denied call returns `-ELIB_DRV_ERR_ACCESS` **before the node lock is
+  taken**; it never calls fops and never logs, so it cannot block and is safe to
+  return from an ISR.
+- Precedence: invalid argument `-INVALID_PARAM` > permission `-ACCESS` >
+  missing hook `-NOT_SUPPORTED`.
+- `open/close` are ownership/reference counting only and are **not gated**.
+- **Why ioctl needs its own bit**: ioctl is the control plane (reset, erase,
+  baud/bus reconfiguration, power); it is strictly more powerful than plain
+  read/write, and without its own bit a "read-only" node could still be changed
+  by one ioctl.
+- init rejects any bit outside `ELIB_DRV_DEV_F_MASK` (`-INVALID_PARAM`), so a
+  typo cannot degrade into "no permission declared = unrestricted".
+
+Example:
+
+```c
+static const elib_drv_dt_node_t sensor = {
+    .name = "sensor",
+    .options = {
+        .fops  = &sensor_fops,
+        .ctx   = &sensor_cfg,
+        .flags = ELIB_DRV_DEV_F_READABLE,   /* read-only */
+    },
+};
+
+/* read() succeeds; write()/ioctl() return -ELIB_DRV_ERR_ACCESS */
+```
+
 ## read / write / ioctl
 
 ```c
@@ -234,5 +279,6 @@ blocking can happen there.
 | close of an unopened node | `-NOT_OPEN` |
 | read/write driver result > len | `-IO` |
 | node/controller lookup failure | `-NOT_FOUND` / `-INVALID_PARAM` at init |
+| access bit denies the operation | `-ACCESS` (returned before the lock, fops not called) |
 | device id resolution failure | `-NOT_FOUND` / `-INVALID_PARAM`; `out_id` becomes `ELIB_DRV_NODE_ID_INVALID` |
 | illegal `ext` value | not validated by the framework; the driver returns its own error |

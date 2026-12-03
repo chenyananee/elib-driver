@@ -56,6 +56,9 @@ FIELD_ORDER = ["name", "status", "children", "child_count"] + OPTION_FIELDS
 
 KNOWN_FLAGS = {
     "ELIB_DRV_DEV_F_EXCLUSIVE": 1,
+    "ELIB_DRV_DEV_F_READABLE": 2,
+    "ELIB_DRV_DEV_F_WRITABLE": 4,
+    "ELIB_DRV_DEV_F_IOCTL": 8,
 }
 
 MAX_DEPTH = 8
@@ -715,7 +718,7 @@ def render_tree_node(
         ("fops", raw_field(node, "fops")),
         ("ctx", raw_field(node, "ctx")),
         ("controller", controller_value(node.raw_fields)),
-        ("flags", raw_field(node, "flags")),
+        ("flags", None if node.flags == "-" else node.flags),
         ("lock_timeout_ms", raw_field(node, "lock_timeout_ms")),
         ("child_count", raw_field(node, "child_count")),
         ("lock_disabled", raw_field(node, "lock_disabled")),

@@ -58,7 +58,7 @@ typedef struct elib_drv_dt_node {
 | `options.fops` | Unified fops table, may be NULL |
 | `options.ctx` | The only user pointer; hardware config/state lives here and the driver casts it |
 | `options.controller` | Optional controller node name; NULL means parent node (if any) |
-| `options.flags` | `ELIB_DRV_DEV_F_*`; currently `EXCLUSIVE` |
+| `options.flags` | `ELIB_DRV_DEV_F_*`: `EXCLUSIVE` plus the `READABLE`/`WRITABLE`/`IOCTL` access bits; init rejects undefined bits |
 | `options.lock_timeout_ms` | Node lock timeout, passed **verbatim** to `port->mutex_lock()`; the framework never rewrites it, so what 0 means is the port's decision (on FreeRTOS 0 ticks is non-blocking); ignored when `lock_disabled` is set |
 | `options.lock_disabled` | Nonzero = this node is never locked (no mutex_create, no lock/unlock, `node_lock/unlock` are no-ops), so it may be used from an ISR; affects this node only |
 
@@ -252,7 +252,9 @@ roots
 
 The output contains only static array fields: `name`, `status`, `fops`, `ctx`,
 `controller`, `flags`, `lock_timeout_ms`, `child_count`, plus nested
-`children`. A disabled node is marked `status=disabled` in the tree and the
+`children`. In the tree view `flags` is expanded into symbolic names
+(`EXCLUSIVE`/`READABLE`/`WRITABLE`/`IOCTL`, combined with `|`); JSON/CSV keep
+the source spelling. A disabled node is marked `status=disabled` in the tree and the
 suggested handle size uses the **enabled** node count. JSON is a nested array;
 CSV writes the same fields in row form. `Root arrays`, `Node count`,
 `Max depth`, the suggested handle size, errors and warnings go to stderr, so

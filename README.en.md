@@ -28,7 +28,7 @@ I/O and direct controller access share one `open/close/read/write/ioctl` API.
 - Optional printf-style flow log, printed outside locks, with line-ending
   selection and full compile-time removal.
 
-Current version: **4.1.0** (`ELIB_DRV_VERSION`).
+Current version: **4.2.0** (`ELIB_DRV_VERSION`).
 
 ## Features
 
@@ -54,6 +54,11 @@ Current version: **4.1.0** (`ELIB_DRV_VERSION`).
   `ELIB_DRV_NODE_ID_INVALID` (`UINT32_MAX`, the family's `-1` in unsigned form)
   for device ids; every `elib_drv_node_id()` failure writes that value, so there
   is no second, differently-valued sentinel.
+- **Node access permissions**: `options.flags` carries `READABLE` / `WRITABLE` /
+  `IOCTL` access bits (orthogonal to `EXCLUSIVE`). A node that declares none
+  stays unrestricted (legacy trees); once one is set the node switches to an
+  allow-list and a denied `read/write/ioctl` returns `-ACCESS` before the node
+  lock is taken, without calling the driver; `open/close` are never gated.
 - **Automatic controller-first init**: `init_tree` recursively initializes the
   controller first and then the dependent node; a node gets exactly one
   `fops->init` per init run. Failures roll back in reverse order.

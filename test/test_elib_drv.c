@@ -959,6 +959,278 @@ static void test_exclusive_and_failure(void)
     CHECK_EQ(elib_drv_deinit(), 0);
 }
 
+/* One node's expected access matrix, checked against the three I/O entries. */
+static void check_access(const char *name, int can_read, int can_write,
+                         int can_ioctl)
+{
+    elib_drv_node_t *node = elib_drv_node_find(name);
+    uint8_t buf[2] = { 0u, 0u };
+    int tag = 1;
+    int rc;
+
+    CHECK(node != NULL);
+    if (node == NULL) {
+        return;
+    }
+
+    rc = elib_drv_read(node, 0u, buf, sizeof(buf));
+    CHECK_EQ(rc, can_read ? (int)sizeof(buf) : -ELIB_DRV_ERR_ACCESS);
+
+    rc = elib_drv_write(node, 0u, buf, sizeof(buf));
+    CHECK_EQ(rc, can_write ? (int)sizeof(buf) : -ELIB_DRV_ERR_ACCESS);
+
+    rc = elib_drv_ioctl(node, ELIB_DRV_IOC(1u, 1u), &tag);
+    CHECK_EQ(rc, can_ioctl ? 0 : -ELIB_DRV_ERR_ACCESS);
+}
+
+static void test_access_flags(void)
+{
+    static fake_ctx_t p_ctx[7];
+    static const elib_drv_dt_node_t p_nodes[] = {
+        {
+            .name = "p_none",
+            .options = { .fops = &g_full_fops, .ctx = &p_ctx[0] },
+        },
+        {
+            .name = "p_ro",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[1],
+                .flags = ELIB_DRV_DEV_F_READABLE,
+            },
+        },
+        {
+            .name = "p_wo",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[2],
+                .flags = ELIB_DRV_DEV_F_WRITABLE,
+            },
+        },
+        {
+            .name = "p_rw",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[3],
+                .flags = ELIB_DRV_DEV_F_READABLE | ELIB_DRV_DEV_F_WRITABLE,
+            },
+        },
+        {
+            .name = "p_io",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[4],
+                .flags = ELIB_DRV_DEV_F_IOCTL,
+            },
+        },
+        {
+            .name = "p_rwio",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[5],
+                .flags = ELIB_DRV_DEV_F_READABLE | ELIB_DRV_DEV_F_WRITABLE |
+                         ELIB_DRV_DEV_F_IOCTL,
+            },
+        },
+        {
+            .name = "p_excl",
+            .options = {
+                .fops = &g_full_fops,
+                .ctx = &p_ctx[6],
+                .flags = ELIB_DRV_DEV_F_EXCLUSIVE,
+            },
+        },
+    };
+    static const elib_drv_dt_t p_tree = { p_nodes,
+                                          ELIB_DRV_ARRAY_SIZE(p_nodes) };
+    uint8_t buf[2] = { 0u, 0u };
+    uint32_t locks;
+    uint32_t i;
+    elib_drv_node_t *node;
+
+    reset_all();
+    for (i = 0u; i < ELIB_DRV_ARRAY_SIZE(p_ctx); ++i) {
+        ctx_reset(&p_ctx[i]);
+    }
+    CHECK_EQ(elib_drv_init_tree(NULL, &p_tree, g_nodes, 8u), 0);
+
+    /* the full allow-list matrix */
+    check_access("p_none", 1, 1, 1);    /* no access bit = unrestricted */
+    check_access("p_excl", 1, 1, 1);    /* EXCLUSIVE is not an access bit */
+    check_access("p_ro", 1, 0, 0);
+    check_access("p_wo", 0, 1, 0);
+    check_access("p_rw", 1, 1, 0);
+    check_access("p_io", 0, 0, 1);
+    check_access("p_rwio", 1, 1, 1);
+
+    /* a denied operation never reaches the driver */
+    CHECK_EQ(p_ctx[1].write_calls, 0);
+    CHECK_EQ(p_ctx[1].ioctl_calls, 0);
+    CHECK_EQ(p_ctx[2].read_calls, 0);
+    CHECK_EQ(p_ctx[2].ioctl_calls, 0);
+    CHECK_EQ(p_ctx[3].ioctl_calls, 0);
+    CHECK_EQ(p_ctx[4].read_calls, 0);
+    CHECK_EQ(p_ctx[4].write_calls, 0);
+
+    CHECK_EQ(elib_drv_deinit(), 0);
+
+    /* a denied call returns before the node lock is taken */
+    reset_port();
+    CHECK_EQ(elib_drv_init_tree(&g_fake_port, &p_tree, g_nodes, 8u), 0);
+    CHECK_EQ(g_mutex_create_calls, (int)ELIB_DRV_ARRAY_SIZE(p_nodes));
+    locks = (uint32_t)g_mutex_lock_calls;
+    node = elib_drv_node_find("p_ro");
+    CHECK(node != NULL);
+    CHECK_EQ(elib_drv_write(node, 0u, buf, sizeof(buf)),
+             -ELIB_DRV_ERR_ACCESS);
+    CHECK_EQ((uint32_t)g_mutex_lock_calls, locks);
+
+    /* open/close are ownership, not data access: never gated */
+    CHECK_EQ(elib_drv_open(node, 0u), 0);
+    CHECK_EQ(elib_drv_node_open_count(node), 1u);
+    CHECK_EQ(elib_drv_close(node), 0);
+    CHECK_EQ(elib_drv_deinit(), 0);
+
+    /* ACCESS outranks NOT_SUPPORTED; a legacy node still gets NOT_SUPPORTED */
+    {
+        static fake_ctx_t e_ctx[2];
+        static const elib_drv_dt_node_t e_nodes[] = {
+            {
+                .name = "e_wo",
+                .options = {
+                    .fops = &g_empty_fops,
+                    .ctx = &e_ctx[0],
+                    .flags = ELIB_DRV_DEV_F_WRITABLE,
+                },
+            },
+            {
+                .name = "e_none",
+                .options = { .fops = &g_empty_fops, .ctx = &e_ctx[1] },
+            },
+        };
+        static const elib_drv_dt_t e_tree = { e_nodes,
+                                              ELIB_DRV_ARRAY_SIZE(e_nodes) };
+        elib_drv_node_t *e_wo;
+        elib_drv_node_t *e_none;
+
+        ctx_reset(&e_ctx[0]);
+        ctx_reset(&e_ctx[1]);
+        CHECK_EQ(elib_drv_init_tree(NULL, &e_tree, g_nodes, 8u), 0);
+        e_wo = elib_drv_node_find("e_wo");
+        e_none = elib_drv_node_find("e_none");
+        CHECK(e_wo != NULL && e_none != NULL);
+        CHECK_EQ(elib_drv_read(e_wo, 0u, buf, sizeof(buf)),
+                 -ELIB_DRV_ERR_ACCESS);
+        CHECK_EQ(elib_drv_read(e_none, 0u, buf, sizeof(buf)),
+                 -ELIB_DRV_ERR_NOT_SUPPORTED);
+        CHECK_EQ(elib_drv_deinit(), 0);
+    }
+
+    /* forwarding: the controller's own permissions apply */
+    {
+        static fake_ctx_t bus_ctx;
+        static fake_ctx_t dev_ctx;
+        static const elib_drv_dt_node_t ro_children[] = {
+            {
+                .name = "f_dev",
+                .options = {
+                    .fops = &g_forward_fops,
+                    .ctx = &dev_ctx,
+                    .flags = ELIB_DRV_DEV_F_WRITABLE,
+                },
+            },
+        };
+        static const elib_drv_dt_node_t ro_roots[] = {
+            {
+                .name = "f_bus",
+                .children = ro_children,
+                .child_count = ELIB_DRV_ARRAY_SIZE(ro_children),
+                .options = {
+                    .fops = &g_full_fops,
+                    .ctx = &bus_ctx,
+                    .flags = ELIB_DRV_DEV_F_READABLE,
+                },
+            },
+        };
+        static const elib_drv_dt_t ro_tree = { ro_roots,
+                                               ELIB_DRV_ARRAY_SIZE(ro_roots) };
+
+        ctx_reset(&bus_ctx);
+        ctx_reset(&dev_ctx);
+        CHECK_EQ(elib_drv_init_tree(NULL, &ro_tree, g_nodes, 8u), 0);
+        node = elib_drv_node_find("f_dev");
+        CHECK(node != NULL);
+        CHECK_EQ(elib_drv_write(node, 0u, buf, sizeof(buf)),
+                 -ELIB_DRV_ERR_ACCESS);
+        CHECK_EQ(bus_ctx.write_calls, 0);
+        CHECK_EQ(elib_drv_deinit(), 0);
+    }
+
+    /* a read/write controller lets the forwarded write through */
+    {
+        static fake_ctx_t bus_ctx;
+        static fake_ctx_t dev_ctx;
+        static const elib_drv_dt_node_t rw_children[] = {
+            {
+                .name = "f2_dev",
+                .options = {
+                    .fops = &g_forward_fops,
+                    .ctx = &dev_ctx,
+                    .flags = ELIB_DRV_DEV_F_WRITABLE,
+                },
+            },
+        };
+        static const elib_drv_dt_node_t rw_roots[] = {
+            {
+                .name = "f2_bus",
+                .children = rw_children,
+                .child_count = ELIB_DRV_ARRAY_SIZE(rw_children),
+                .options = {
+                    .fops = &g_full_fops,
+                    .ctx = &bus_ctx,
+                    .flags = ELIB_DRV_DEV_F_READABLE |
+                             ELIB_DRV_DEV_F_WRITABLE,
+                },
+            },
+        };
+        static const elib_drv_dt_t rw_tree = { rw_roots,
+                                               ELIB_DRV_ARRAY_SIZE(rw_roots) };
+
+        ctx_reset(&bus_ctx);
+        ctx_reset(&dev_ctx);
+        CHECK_EQ(elib_drv_init_tree(NULL, &rw_tree, g_nodes, 8u), 0);
+        node = elib_drv_node_find("f2_dev");
+        CHECK(node != NULL);
+        CHECK_EQ(elib_drv_write(node, 0u, buf, sizeof(buf)),
+                 (int)sizeof(buf));
+        CHECK_EQ(bus_ctx.write_calls, 1);
+        CHECK_EQ(elib_drv_deinit(), 0);
+    }
+
+    /* undefined flag bits are rejected at init, before any callback runs */
+    {
+        static fake_ctx_t bad_ctx;
+        static const elib_drv_dt_node_t bad_nodes[] = {
+            {
+                .name = "bad",
+                .options = {
+                    .fops = &g_full_fops,
+                    .ctx = &bad_ctx,
+                    .flags = ELIB_DRV_DEV_F_READABLE | (1u << 7),
+                },
+            },
+        };
+        static const elib_drv_dt_t bad_tree = { bad_nodes,
+                                                ELIB_DRV_ARRAY_SIZE(bad_nodes) };
+
+        ctx_reset(&bad_ctx);
+        CHECK_EQ(elib_drv_init_tree(NULL, &bad_tree, g_nodes, 8u),
+                 -ELIB_DRV_ERR_INVALID_PARAM);
+        CHECK_EQ(bad_ctx.init_calls, 0);
+        CHECK_EQ(elib_drv_deinit(), -ELIB_DRV_ERR_NOT_INITIALIZED);
+    }
+}
+
 static void test_missing_fops_and_empty_tree(void)
 {
     static fake_ctx_t empty_ctx;
@@ -1638,6 +1910,7 @@ int main(void)
     RUN_TEST(test_tree_validation);
     RUN_TEST(test_io_without_open);
     RUN_TEST(test_exclusive_and_failure);
+    RUN_TEST(test_access_flags);
     RUN_TEST(test_missing_fops_and_empty_tree);
     RUN_TEST(test_controller_forwarding);
     RUN_TEST(test_ext_passthrough);

@@ -90,6 +90,20 @@ static int validate_names(const elib_drv_node_t *nodes, uint32_t count)
     return 0;
 }
 
+static int validate_flags(const elib_drv_node_t *nodes, uint32_t count)
+{
+    uint32_t i;
+
+    for (i = 0u; i < count; ++i) {
+        /* flags is framework-owned: a typo'd bit must fail at init instead of
+         * silently falling back to the "no access bit = unrestricted" rule. */
+        if ((nodes[i].dt->options.flags & ~ELIB_DRV_DEV_F_MASK) != 0u) {
+            return -ELIB_DRV_ERR_INVALID_PARAM;
+        }
+    }
+    return 0;
+}
+
 static elib_drv_node_t *find_node_in_array(elib_drv_node_t *nodes,
                                            uint32_t count, const char *name)
 {
@@ -274,6 +288,10 @@ int elib_drv_init_tree(const elib_drv_port_t *port,
     fill_handles(tree->children, tree->child_count, nodes, &i, NULL);
 
     rc = validate_names(nodes, node_count);
+    if (rc != 0) {
+        return rc;
+    }
+    rc = validate_flags(nodes, node_count);
     if (rc != 0) {
         return rc;
     }

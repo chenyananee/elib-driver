@@ -33,6 +33,10 @@
  *    lookup is linear, so resolve once at start-up or lazily on first use and
  *    never per I/O. Invalid values are uniform: NULL for handles/pointers, 0
  *    for counts and ELIB_DRV_NODE_ID_INVALID for device ids.
+ *  - Access control is configuration level: options.flags can declare READABLE,
+ *    WRITABLE and IOCTL next to EXCLUSIVE. A node that declares none of the
+ *    access bits stays unrestricted; otherwise a denied read/write/ioctl
+ *    returns -ELIB_DRV_ERR_ACCESS before the node lock and the fops hook.
  *  - Optional printf style flow log, called outside the framework locks.
  */
 #ifndef ELIB_DRV_H
@@ -45,7 +49,7 @@
 extern "C" {
 #endif
 
-#define ELIB_DRV_VERSION "4.1.0"
+#define ELIB_DRV_VERSION "4.2.0"
 
 /* A timeout VALUE the framework passes to the port verbatim. Whether it means
  * "wait forever" is entirely up to the port implementation -- the framework
@@ -85,6 +89,7 @@ typedef enum {
     ELIB_DRV_ERR_LOCK,
     ELIB_DRV_ERR_TIMEOUT,
     ELIB_DRV_ERR_IO,
+    ELIB_DRV_ERR_ACCESS,          /* operation not permitted by options.flags */
     ELIB_DRV_ERR_DRIVER_BASE = 0x100
 } elib_drv_err_t;
 
@@ -159,7 +164,7 @@ typedef struct {
     const elib_drv_fops_t *fops;      /* optional */
     void          *ctx;               /* hardware config/state, driver casts */
     const char    *controller;        /* optional controller node name */
-    uint32_t       flags;             /* ELIB_DRV_DEV_F_* */
+    uint32_t       flags;             /* ELIB_DRV_DEV_F_*: EXCLUSIVE + access bits */
     uint32_t       lock_timeout_ms;   /* passed through to the port verbatim */
     uint8_t        lock_disabled;     /* nonzero: never lock this node (ISR) */
 } elib_drv_dt_options_t;
@@ -207,7 +212,25 @@ typedef struct {
     int   (*mutex_unlock)(void *mutex);
 } elib_drv_port_t;
 
+/* ---- node flags (options.flags) ----------------------------------------
+ *
+ * EXCLUSIVE is orthogonal to the access bits (it only gates open()).
+ * Access model:
+ *  - no access bit set: the node is unrestricted (legacy trees keep working)
+ *  - any access bit set: allow-list -- read/write/ioctl pass only when their
+ *    own bit is set, otherwise they return -ELIB_DRV_ERR_ACCESS before the
+ *    node lock is taken and before any fops hook runs
+ * open/close are not gated by the access bits. ELIB_DRV_DEV_F_MASK is every
+ * defined bit; init rejects a flags value with any other bit set. */
 #define ELIB_DRV_DEV_F_EXCLUSIVE (1u << 0)
+#define ELIB_DRV_DEV_F_READABLE  (1u << 1)
+#define ELIB_DRV_DEV_F_WRITABLE  (1u << 2)
+#define ELIB_DRV_DEV_F_IOCTL     (1u << 3)
+#define ELIB_DRV_DEV_F_ACCESS_MASK \
+    (ELIB_DRV_DEV_F_READABLE | ELIB_DRV_DEV_F_WRITABLE | ELIB_DRV_DEV_F_IOCTL)
+#define ELIB_DRV_DEV_F_MASK \
+    (ELIB_DRV_DEV_F_EXCLUSIVE | ELIB_DRV_DEV_F_ACCESS_MASK)
+
 #define ELIB_DRV_IOC(group, nr) \
     ((((uint32_t)(group) & 0xFFu) << 8) | ((uint32_t)(nr) & 0xFFu))
 
@@ -295,6 +318,13 @@ int elib_drv_node_foreach(int (*fn)(elib_drv_node_t *node, void *arg),
  *
  * read/write require buf != NULL when len != 0; a driver result larger than
  * len is mapped to -IO. Missing fops hooks return -NOT_SUPPORTED.
+ *
+ * Access flags (options.flags): when a node declares any access bit, the
+ * matching operation must be set or the call returns -ELIB_DRV_ERR_ACCESS
+ * before the node lock is taken and before the fops hook is consulted. The
+ * check therefore never blocks, and ACCESS outranks NOT_SUPPORTED while
+ * INVALID_PARAM outranks both. Nodes with no access bit set stay unrestricted
+ * for compatibility. See the ELIB_DRV_DEV_F_* block above.
  *
  * ISR use: only nodes with lock_disabled may be touched from an interrupt.
  * There the lock is skipped entirely, so read/write/ioctl never block and

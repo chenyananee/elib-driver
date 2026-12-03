@@ -55,7 +55,7 @@ typedef struct elib_drv_dt_node {
 | `options.fops` | 统一 fops，可为 NULL |
 | `options.ctx` | 唯一用户指针；硬件配置/状态都放这里，驱动自行强转 |
 | `options.controller` | 可选 controller 节点名；为 NULL 时若为子节点则用父节点 |
-| `options.flags` | `ELIB_DRV_DEV_F_*`；当前支持 `EXCLUSIVE` |
+| `options.flags` | `ELIB_DRV_DEV_F_*`：`EXCLUSIVE` 及 `READABLE`/`WRITABLE`/`IOCTL` 访问位；init 拒绝未定义位 |
 | `options.lock_timeout_ms` | 节点锁超时，**原样传给 `port->mutex_lock()`**，框架不改写；0 的含义由 port 决定（FreeRTOS 下 0 ticks 为非阻塞）；`lock_disabled` 非 0 时无效 |
 | `options.lock_disabled` | 非 0 = 该节点全程不加锁（init 不建锁、I/O 不加不放、`node_lock/unlock` 为 no-op），供 ISR 访问；只作用于本节点 |
 
@@ -233,7 +233,9 @@ roots
 ```
 
 输出只保留静态数组字段：`name`、`status`、`fops`、`ctx`、`controller`、`flags`、
-`lock_timeout_ms`、`child_count`，以及嵌套 `children`。失能节点在树里标
+`lock_timeout_ms`、`child_count`，以及嵌套 `children`。树状输出里 `flags` 会展开为
+符号名（`EXCLUSIVE`/`READABLE`/`WRITABLE`/`IOCTL`，组合用 `|` 连接）；
+JSON/CSV 保留源码写法。失能节点在树里标
 `status=disabled`；`Suggested handle array` 按**启用节点数**给出。JSON 是嵌套数组，
 CSV 是同一组字段的行式输出。`Root arrays`、`Node count`、`Max depth`、建议
 句柄大小、错误和警告都写到 stderr，所以 `> report.json` 只得到树本身。
